@@ -232,7 +232,7 @@ def main():
 
     if dead:
         print("[make_waves] ⚠ 黑名单拒收品类: %s（历史 sent/率：%s；--allow-dead 放行）"
-              % (",".join(dead), {k: "%d/%.0f%%" % (sents.get(k, 0), dead[k] * 100)}))
+              % (",".join(dead), {k: "%d/%.0f%%" % (sents.get(k, 0), r * 100) for k, r in dead.items()}))
     if not by_kw:
         print("[make_waves] ✗ 过滤后为空 %s" % stats)
         return 2

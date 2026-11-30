@@ -44,8 +44,11 @@ flowchart TD
 | Business Rules | `select_gate` `price_gate` `image_gate` `prepublish_guard` `listing_quality_gate` `route_gate` `pricing_calc` `failure_router` | 校验/拦截/分类；只吃本地快照+config，不感知是哪个 ERP |
 | ERP Client | `erp_client.py`（`_post` 统一入口：鉴权头、限流间隔、超时、写操作识别）+ `site_goods.py`（平台侧在售）+ `erp_upload.py`（OSS 直传） | 协议/鉴权/报文/落盘；换平台只重写这一层 |
 | State Management | `erp_data/_run/pipeline/<offerId>.json`（阶段+approved+edit 参数+attempts）+ `tasklock.py`（fcntl 进程锁）+ `agentlog.set_current_task` | 断点恢复、幂等复用已完成阶段、并发互斥 |
-| Logging / Observability | `timing.py`/`timing_report.py`（阶段耗时 JSONL）+ `agentlog.py`（任务轨迹 JSONL，task_id/event_id/attempt/error_type，写盘前统一脱敏） | 事后定位「哪个商品、哪一步、哪次尝试、什么错误、多久」 |
-| Human Approval | `publish_one approve --which edit/images`（CP1/CP2）+ `batch_listing` 默认止步闸门 + `--publish` 显式开关 + 各写脚本 `--dry-run` 默认 | 授权与具体任务绑定、只放行一次、不落盘即不执行 |
+| Recovery Knowledge | `references/failure_knowledge/knowledge.jsonl` + `failure_knowledge.py` | 结构化故障记录（分类/根因/前置/权限上限/重试策略/来源时效）；与 `failure_rules.json` 用 rule_id 对账 |
+| Recovery Pipeline | `recovery_diagnose.py`（诊断，LLM 兜底默认关）→ `recovery_planner.py`（只计划）→ `recovery_executor.py`（分级执行+幂等账本+重提回查） | 修复→校验→授权→幂等→重提→回查；白名单外操作不存在；账号/合规类恒人工 |
+| Evaluation | `evaluation/dataset/`（50 条三切分）+ `runner.py`（8 指标）+ `mock_erp.py` + `reports/` | 离线全链评测、版本对比；知识库/策略变更触发重跑 |
+| Logging / Observability | `timing.py`/`timing_report.py`（阶段耗时 JSONL）+ `agentlog.py`（任务轨迹 JSONL，task_id/event_id/attempt/error_type，写盘前统一脱敏；ctx 口径字段：模型/Prompt/知识版本、快照引用、verification_result）+ `timeline` 查询 | 事后定位「哪个商品、哪一步、哪次尝试、什么错误、多久、依据哪条知识」 |
+| Human Approval | `publish_one approve --which edit/images`（CP1/CP2）+ `batch_listing` 默认止步闸门 + `--publish` 显式开关 + 各写脚本 `--dry-run` 默认 + `recovery_executor --authorize-level` | 授权与具体任务绑定、只放行一次、不落盘即不执行；LEVEL 默认 1 |
 
 ## 3. 商品发布流程图
 
@@ -107,6 +110,35 @@ flowchart TD
     MAN --> DONE
 ```
 
+### 4.1 故障自愈链（2026-11-30 新增；上图中的 `FIX` 节点在此展开）
+
+```mermaid
+flowchart TD
+    F[fail 原文 + 商品快照 + 证据] --> D1[failure_router.classify<br/>Tier-1 规则命中]
+    D1 --> D2[failure_knowledge.search<br/>精确码→关键词→词重合]
+    D2 --> D3[check_snapshot 确定性核对<br/>CJK/长度/重复/重量/尺寸/库存/描述]
+    D3 --> D4{有确定性结论?}
+    D4 -- 否 --> L1[LLM Tier-2<br/>默认离线/输出必过 schema]
+    L1 -- 无效/不可用 --> FB[fallback: UNKNOWN + 人工]
+    L1 -- 有效 --> MANUAL[转人工确认<br/>auto_fix 恒 False]
+    D4 -- 是 --> DIAG[诊断 JSON<br/>阻断域优先 + 证据闸]
+    DIAG --> PLAN[Planner: 白名单 ops<br/>+ 前后预期真实演算 + LEVEL 上限]
+    PLAN --> LV{authorize_level}
+    LV -- 0/1 --> HOLD[只出计划<br/>awaiting_human_approval]
+    LV -- 2 --> EX[执行白名单修复<br/>账本幂等 + 前后快照 + recheck]
+    LV -- 3 --> Q[先 query 远端状态]
+    Q -- 已在售/待审核 --> STOP[跳过重提防双链接]
+    Q -- 未创建 --> PUB[publish]
+    PUB -- 超时=unknown --> Q2[再回查；已创建=停/未创建=预算耗尽转人工]
+    PUB --> CONF[终态回查 ACTIVATE]
+    EX --> RESULT[repaired_awaiting_publish]
+    CONF --> RESULT2[on_sale / pending_review]
+```
+
+设计细节见 [`failure-recovery-design.md`](failure-recovery-design.md)；评测口径见
+[`evaluation-plan.md`](evaluation-plan.md)。真实 ERP 桥接（mock adapter → erp_client）为
+部署期人工授权项，自动化路径永远走 `evaluation/mock_erp.py`。
+
 ## 5. 可靠性机制落点（代码索引）
 
 | 机制 | 实现位置 | 行为 |
@@ -119,6 +151,11 @@ flowchart TD
 | 并发互斥 | `tasklock.py`（fcntl 独占锁），`do_next` 拿不到锁退出码 7 | 双进程不会互相覆盖 state |
 | 断点续跑 | `erp_data/_run/pipeline/<offerId>.json` + `batch_listing --claimed` 续跑 | 进程中断后从当前 stage 恢复 |
 | 任务轨迹 | `agentlog.py` JSONL（append-only，多进程安全）+ `timing.py` | task_id 可完整还原执行过程 |
+| 修复分级 | `recovery_executor.execute`：ceiling=min(知识上限, 分类上限, 诊断上限)；越级 `stage=authorization` 零写入 | 默认 LEVEL 1；LEVEL 3 仅 `recovery_policy.allowed_level3_knowledge` |
+| 修复幂等 | `erp_data/_run/recovery/ledger.jsonl`（`plan_id:op_id` 键）；applied_verified → 重跑 SKIP 不触远端；applied_unverified 超预算冻结转人工 | 防重复提交/无限重试 |
+| 修复可追溯 | before/after/repaired 快照落 `erp_data/_run/recovery/<plan_id>/`；trace ctx 记 ref + verification_result | 每条修复可回放、可核对字段 diff |
+| 自动修复白名单 | `recovery_tools.OPS`（7 个纯函数，两阶段提交保原子性）；未知操作名拒绝执行 | 不存在「执行 LLM 生成代码」通道 |
+| 知识/策略版本 | `failure_knowledge.version()` 内容哈希 + `recovery_policy.version`；诊断/计划/执行事件均带版本 | 评测与线上问题可归因到具体知识版本 |
 
 已知边界（不夸大）：
 - 人工授权不可无限期复用：`approve --which edit` 仅放行一次 `edit_save`，阶段推进后需重新确认；但「授权不跨任务复用」目前靠状态机 stage 指针保证，无独立签名机制。

@@ -1,0 +1,45 @@
+{
+  "version": "2026-11-30",
+  "notes": "自动修复权限策略（任务书 §4.4 等级体系）。默认 LEVEL 1；只有本表 allowed_level3_knowledge 列出的、且经独立测试（tests/test_recovery_executor.py + evaluation 报告）的故障类型才允许升到 2/3。修改本文件必须同步重跑评测（回归触发项）。",
+  "default_level": 1,
+  "levels": {
+    "0": "只诊断，不修改，不重提",
+    "1": "生成修复计划+建议，人工确认后执行",
+    "2": "白名单确定性字段自动修复（本地快照+复检），但不自动发布",
+    "3": "满足前置校验/操作授权/幂等/回查后，允许自动重新提交"
+  },
+  "category_max_level": {
+    "DATA_VALIDATION": 3,
+    "PRODUCT_COMPLIANCE": 1,
+    "API_AND_SYSTEM": 3,
+    "ACCOUNT_AND_PERMISSION": 0,
+    "UNKNOWN": 0
+  },
+  "category_max_level_note": "API_AND_SYSTEM 允许到 3 仅为承载 verify-first 显式重提（K-0015，产线实测）；纯传输重试走 retry_delegated，等级不解锁。",
+  "always_manual_categories": ["ACCOUNT_AND_PERMISSION"],
+  "always_manual_risk": ["high"],
+  "allowed_level3_knowledge": ["K-0003", "K-0015"],
+  "max_recovery_attempts": 1,
+  "publish_gate": {
+    "require_recheck_pass": true,
+    "require_fresh_detail": true,
+    "require_idempotency_check": true,
+    "remote_state_query_before_resubmit": true,
+    "on_uncertain_remote_state": "halt"
+  },
+  "op_prerequisites": {
+    "fill_weight_from_evidence": "trusted_evidence(source∈白名单, value 值域内)",
+    "fill_dims_from_evidence": "trusted_evidence(source∈白名单, 三维值域内)",
+    "translate_attr_cjk": "词表唯一命中（全字段），任一歧义即整品放弃",
+    "shorten_overlong_value": "词表短值或纯尺寸保形，否则放弃",
+    "dedupe_attr_values": "后缀去重后仍唯一且不超长",
+    "dedupe_seller_sku": "后缀去重后仍唯一",
+    "cap_stock": "收敛到业务默认值，非按品猜测"
+  },
+  "risk_bans": [
+    "禁止执行 LLM 生成的任意代码/命令",
+    "禁止无证据补重量/尺寸/库存/价格",
+    "禁止对 ACCOUNT_AND_PERMISSION 或高风险合规问题做任何自动修改",
+    "禁止跳过 remote_state_query 直接重发（超时=结果未知）"
+  ]
+}

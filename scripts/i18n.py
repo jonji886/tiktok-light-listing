@@ -83,7 +83,9 @@ def _load(site):
     by_key, by_src = {}, {}
     path = table_path(site)
     if os.path.exists(path):
-        with open(path, encoding="utf-8", newline="") as f:
+        # utf-8-sig：ms.csv 实带 BOM，旧 utf-8 读法令表头变 "\ufeffkind"，
+        # 整张译名表静默失效（2026-11-30 审计发现；tests/test_recovery_tools.py 钉死回归）
+        with open(path, encoding="utf-8-sig", newline="") as f:
             for row in csv.DictReader(f):
                 kind = (row.get("kind") or "").strip().lower()
                 if kind not in KINDS:
@@ -145,7 +147,7 @@ def rows(site, kind=None):
     if not os.path.exists(path):
         return []
     out = []
-    with open(path, encoding="utf-8", newline="") as f:
+    with open(path, encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             if kind and (row.get("kind") or "").strip().lower() != kind:
                 continue
@@ -167,7 +169,7 @@ def market_rows(site, kind=None, verified_only=False):
     if not os.path.exists(path):
         return []
     out = []
-    with open(path, encoding="utf-8", newline="") as f:
+    with open(path, encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             k = (row.get("kind") or "").strip().lower()
             if kind and k != kind:

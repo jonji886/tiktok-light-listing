@@ -7,6 +7,8 @@
   script_busy  = 所有记录区间的**并集**（嵌套不重复计；并发取并集，不虚增）
   agent_gap    = span_total - script_busy（agent 思考/转录/等人工 —— 之前复盘里占 60% 的那块）
   self         = 该模块自身耗时（已扣掉子模块）
+  excluded     = 单条 span 超 --max-span（默认 7200s=2h）的记录数（跨天未闭合/机器休眠）
+  valid        = 墙钟 ≤ --max-run（默认 28800s=8h）；False 表示整批不可用于 min/品 均值
 
 用法：
   python3 scripts/timing_report.py --run 20261125_p5
@@ -93,11 +95,21 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--top", type=int, default=25)
+    ap.add_argument("--max-span", type=float, default=7200,
+                    help="单条 span 超过该秒数视为异常并剔除（默认 7200）")
+    ap.add_argument("--max-run", type=float, default=28800,
+                    help="整批墙钟超过该秒数判 valid=False（默认 28800）")
     a = ap.parse_args()
     run = a.run or (open(os.path.join(ROOT, "erp_data", "_run", ".current_run"),
                          encoding="utf-8").read().strip()
                     if os.path.exists(os.path.join(ROOT, "erp_data", "_run", ".current_run")) else "")
-    rows = attribute_parents(load(run))
+    raw = load(run)
+    rows = [r for r in raw if r.get("dur", 0) <= a.max_span
+            and r.get("t1", 0) >= r.get("t0", 0)]
+    excluded = len(raw) - len(rows)
+    if not rows:
+        sys.exit("[timing] %s 全部记录超 max-span=%.0fs，疑似跨天未闭合，先修账本" % (run, a.max_span))
+    rows = attribute_parents(rows)
 
     t_first = min(r["t0"] for r in rows)
     t_last = max(r["t1"] for r in rows)
@@ -128,7 +140,8 @@ def main():
     # 分母口径：只以「顶层模块」为 100%（parent 不在 agg 里的）
     tops = [m for m in agg if (parent_of.get(m) or "") not in agg]
 
-    out = dict(run=run, records=len(rows),
+    out = dict(run=run, records=len(rows), excluded=excluded,
+               valid=(span_total <= a.max_run),
                span_total=round(span_total, 1), script_busy=round(script_busy, 1),
                agent_gap=round(span_total - script_busy, 1),
                t_start=__import__("time").strftime("%H:%M:%S", __import__("time").localtime(t_first)),
@@ -146,6 +159,12 @@ def main():
     print("墙钟 %s | 脚本实占 %s (%.0f%%) | agent空转 %s (%.0f%%)"
           % (fmt(span_total), fmt(script_busy), 100 * script_busy / max(span_total, .001),
              fmt(out["agent_gap"]), 100 * out["agent_gap"] / max(span_total, .001)))
+    if excluded:
+        print("⚠ 已剔除 %d 条异常记录（单条 > %.0fs）；剩余 %d 条参与统计"
+              % (excluded, a.max_span, len(rows)))
+    if not out["valid"]:
+        print("⚠ 本批墙钟 %.1fh 超阈值 %.1fh（疑似跨天未闭合）→ 不可用于 min/品 均值"
+              % (span_total / 3600.0, a.max_run / 3600.0))
     print("=" * 84)
     print("%-38s %7s %10s %10s %8s" % ("模块（顶层，含子模块）", "次数", "累计", "占比", "单次均值"))
     print("-" * 84)

@@ -45,6 +45,9 @@ erp_data/*
 !erp_data/selection_candidates.csv
 # 描述模板是 Hero 品流程的输入资产（纯文案+占位符，无商品/店铺数据），入库
 !erp_data/desc_templates/
+# 效能指标的两本人工台账（2026-11-30）：不可由脚本重算 → 入库，否则提效倍数不可复现
+!erp_data/baseline.csv
+!erp_data/rework.csv
 
 
 # 图片闸门的商品图与人工判定结果（体积大、含供应商素材）

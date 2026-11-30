@@ -1,0 +1,78 @@
+# metrics.yaml — 效能指标口径单一来源（2026-11-30 P0/P1）
+#
+# 纪律（与 business_analysis.py 同）：
+#   ① 每个指标必须有分母：输出 n=有值行/总行，无数据一律 INSUFFICIENT_DATA，不填 0、不外推；
+#   ② 分母 < min_sample 时标 SMALL_SAMPLE，结论仅参考；
+#   ③ 单价/阈值改动必须写日期与来源级别（VERIFIED / THIRD_PARTY_ONLY / UNKNOWN）。
+#
+# 格式约束：**只支持扁平 `key: value`**（无 PyYAML 依赖，由 metrics.py 自解析），
+# 嵌套用点号表达，例如 `price.linkfox_search: 9`。
+version: 2026-11-30
+
+# ── 数据源路径（相对 skill 根）──────────────────────────────────────────────
+paths.logs: erp_data/tiktok_logs.csv
+paths.backflow: erp_data/backflow.csv
+paths.onsale_snapshot: erp_data/onsale_snapshot.json
+paths.timing_dir: erp_data/_run/timing
+paths.baseline: erp_data/baseline.csv
+paths.cost_ledger: erp_data/_run/cost.jsonl
+paths.rework: erp_data/rework.csv
+
+# ── 样本与异常阈值 ─────────────────────────────────────────────────────────
+# 分母不足时标 SMALL_SAMPLE（不阻断，只降结论强度）
+min_sample: 20
+# 单条 span 超过 2h 视为异常（跨天未闭合、机器休眠），剔除并计数
+l1.max_span_s: 7200
+# 单批墙钟超过 8h 视为无效批次（整批剔除，不参与均值）
+l1.max_run_wall_s: 28800
+# 每批至少 N 品才进趋势表（否则 min/品 无意义）
+l1.min_items: 3
+
+# ── 批次目标品数（人工登记，auto 推不出来时才用）─────────────────────────
+# 口径：该批次「达成在售」的品数，出处见 references/replay-log.md 与
+#       erp_data/_run/20261126_my10b/timing_analysis.md（VERIFIED）。
+# 自动推断只认 publish 阶段带 offer_id 的记录；driver 批量发布不带 offer_id，
+# 因此 driver 批次必须在此登记，否则 min/品 不可算（脚本会标 NO_DENOMINATOR）。
+run.items.20261125_p5t: 5
+run.items.20261126_my10: 10
+run.items.20261126_my10b: 10
+run.items.20261126_my10c: 10
+
+# ── 批次内 A/B（不含人工基线，仅证明"编排改造本身"的收益）─────────────────
+# 同站点、同目标（10 品在售）、同候选池，只切编排路径；出处 timing_analysis.md
+ab.base_run: 20261126_my10
+ab.fast_run: 20261126_my10c
+ab.label: 编排改造 A/B（逐品 → driver 批量+抽样判图）
+
+# ── L0 交付（能否稳定交付）────────────────────────────────────────────────
+# 首次发布成功率 = 首次提交即 success 的货源数 / 有发布记录的货源数
+# 端到端在售率   = 平台 ACTIVATE 货源数 / 发布 success 货源数（需 onsale 快照）
+l0.min_onsale_rate: 0.80
+
+# ── L2 质量（快的同时有没有变糙）──────────────────────────────────────────
+# 返工 = 人工介入修正已发布/待发布数据（D2 类目缺失、D3 SKU 等值砍、D6 翻译漂移）
+# 记录方式：timing.py mark rework --offer <货源ID> --meta minutes=8,reason=D6
+l2.rework_mark_prefix: rework
+
+# ── L3 成本（一遍铺货要花多少钱）──────────────────────────────────────────
+# 1 点 ≈ ¥0.0077（个人余额 7500 点 = 58 元，用户 2026-11-20 一手口述 VERIFIED）
+# 换算见 erp_data/linkfox/README.md「积分成本」节
+price.linkfox_point_cny: 0.0077
+# dld/productSearch（1688 关键词搜）：9 点/次，消耗记录页逐笔核对 VERIFIED
+price.linkfox_search_points: 9
+# alibaba1688/imageSearch（以图搜货源）：5 点/次，同上 VERIFIED
+price.linkfox_image_points: 5
+# authorizeUrl / authorizedStores：约 10 点/次 —— THIRD_PARTY_ONLY（Nexscope 文档口径，
+# LinkFox 消耗记录页未逐笔核对），计入成本时标注为估算
+price.linkfox_oauth_points: 10
+# alibaba1688/sku：单次扣费 UNKNOWN（未核对，记 0 并在报告里显式提示不计价）
+price.linkfox_sku_points: 0
+# 百炼 1688 官方选品 find_product：¥0.058/次 —— VERIFIED（MCP 广场计费标准页）
+price.bailian_call_cny: 0.058
+# Aidge NonObjectRemoveElements 擦字：¥0.025/张 —— VERIFIED（replay-log 214 行实测）
+price.aidge_erase_cny: 0.025
+
+# ── 门禁用阈值（metrics.py gate；只对 L0 生效）───────────────────────────
+# 门禁 = 防退化底线，不是目标线。历史实测 92.5%（86/93，2026-11-30），留 2.5pt 余量；
+# 目标线 0.95 另记在 results-matrix，不写进门禁（否则历史数据永远 GATE-FAIL）。
+gate.publish_first_pass_rate: 0.90

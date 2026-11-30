@@ -77,7 +77,7 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
 
 ## 代码两层解耦（可移植性边界）
 
-- **业务规则层**（纯本地、确定性、可离线回归）：`select_gate` / `price_gate` / `image_gate` / `prepublish_guard` / `listing_quality_gate` / `route_gate` / `pricing_calc` / `failure_router` / `precheck` / `publish_one` / `backflow`。只吃本地快照与 `config/*.yaml` 阈值，不感知具体 ERP 或站点。
+- **业务规则层**（纯本地、确定性、可离线回归）：`select_gate` / `price_gate` / `image_gate` / `prepublish_guard` / `listing_quality_gate` / `route_gate` / `pricing_calc` / `failure_router` / `precheck` / `publish_one` / `backflow` / `metrics`。只吃本地快照与 `config/*.yaml` 阈值，不感知具体 ERP 或站点。
 - **Provider 适配层**（协议/鉴权/报文/落盘，不含业务判断）：`erp_client` / `site_goods` / `erp_token_grab` / `erp_upload` / `kdzs_fastmoss` / `aibuy_rank_client` / `linkfox_oauth` / `aidge_http`。外部系统换平台时只重写这一层；闸门规则、定价模型、SKU 身份校验、失败路由属可复用资产。
 
 ## 执行前约定
@@ -96,6 +96,21 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
   排障先 `python3 scripts/agentlog.py trace --task-id task_<offerId>` 还原全过程；
   聚合看 `agentlog.py stats --by error_type`。**写操作超时=结果未知（status:"unknown"），纪律不变：先回查再决定，禁止盲重发**（`erp_client._post` 已代码化：写单次机会，读≤3 次退避）。
   同一任务并发执行会被 `tasklock` 拒绝（退出码 7）——恢复前先确认没有另一个进程在跑。
+- **故障自愈闭环入口（2026-11-30 起，设计与边界见 `docs/failure-recovery-design.md`）**：
+  发布 fail 处置顺序 = ① `failure_router.py classify`（Tier-1 规则，已有）→
+  ② `recovery_diagnose.py diagnose`（结构化诊断 JSON：规则+知识库+快照确定性核对；
+  未路由才转 LLM，**LLM 结论必须人工**，默认无 key 即离线降级）→
+  ③ `recovery_planner.py plan`（只出计划：白名单 ops+前后预期）→
+  ④ `recovery_executor.py --authorize-level N`（默认 LEVEL 1 不动数据；
+  LEVEL 2 才做白名单本地修复+复检；**LEVEL 3 自动重提仅 K-0003/K-0015 已产线实测类型**，
+  且先查远端/幂等账本/超时先回查）。
+  **红线**：账号/资金/权限/合规类恒 LEVEL 0-1（诊断+人工接管）；补重量/尺寸只认白名单
+  证据源（缺证据=拒绝，禁止猜测）；执行器只认 recovery_tools 白名单操作，
+  不存在"执行 LLM 生成代码"通道。评测：`python3 evaluation/runner.py run`（50 案例 × 8 指标，
+  知识库/policy/工具变更后必须重跑并 compare——test 回退即阻断）。
+- **每批结束跑 `python3 scripts/metrics.py report`**（L0–L3 全离线），返工当场用
+  `metrics.py rework add` 登记、MCP 开销用 `metrics.py cost record` 记账——**复盘时补记等于没记**
+  （2026-11-30 实测：106 行回流里只有 4 行有值，就是"想起来才填"的后果）
 - **发布前 `image_gate.py verify` 退出码必须为 0**（退出码 1 = 图片闸门拦截，禁止 `ttl-publish`；
   详见 Step 4.3 / 5.1）。脚本不会看图，整图判定由多模态模型回填 `review.json`，未判定即拒绝 apply
 
@@ -984,6 +999,36 @@ python3 scripts/erp_client.py logs --months 1
 ```
 status: success/fail/processing/examine。
 
+#### 6.0 效能指标（2026-11-30 新增；对外汇报与作品集只认这张表）
+
+**别再把 Step 6 的「回流」当效能指标**——回流是业务结果（曝光/成交），效能是「交付稳定性 + 人效 + 质量 + 成本」，
+两件事必须分开报。四层指标全离线算出，口径单一来源 `config/metrics.yaml`：
+
+```bash
+python3 scripts/metrics.py report                    # L0/L1/L2/L3 四层（每项带分母）
+python3 scripts/metrics.py report --out erp_data/_run/metrics_report.md
+python3 scripts/metrics.py onsale                    # 在售快照摘要（可判定口径 vs 全量对照）
+python3 scripts/metrics.py gate                      # L0 防退化门禁（退出码 1 = 低于底线）
+```
+
+- **L0 交付**：首次发布成功率（按**发布时间**排序，不是 CSV 行序）、最终成功率、端到端在售率。
+  在售率需快照：`python3 scripts/verify_batch.py --all --json erp_data/onsale_snapshot.json`（只读、一轮、不轮询）。
+  **查询失败（网络/无回包）= UNKNOWN，不进在售率分母**；`SELLER_DEACTIVATED` 才算不在售。
+- **L1 效率**：批次墙钟 / 脚本实占 / agent 空转 / min·品 + **内部 A/B**（`ab.base_run` vs `ab.fast_run`）。
+  账本异常自动剔除：单条 span > 2h、整批墙钟 > 8h（跨天未闭合）→ 不进均值。
+- **L2 质量**：返工率、返工耗时/品、发布失败率。返工**必须**登记，别只写在复盘 md 里：
+  `python3 scripts/metrics.py rework add --batch <run> --offer <货源ID> --minutes 8 --reason D6`
+- **L3 成本**：¥/品。单价表在 `config/metrics.yaml → price.*`（LinkFox 点 / 百炼次 / Aidge 张，
+  来源级别逐条标注）。**每批结束记一次账**，否则 MCP 调用开销永久缺失、不可回填：
+  `python3 scripts/metrics.py cost record --run <run> --linkfox-image 12 --bailian 3`
+
+**对外表述纪律（写进汇报前自检）**：
+1. 说不出口径的数字不发——每个数必须能说出「分子/分母/样本量/时点」；
+2. 4.00× 是**自动化内部 A/B**，不是对人手的倍数；对人工的倍数需先跑
+   `python3 scripts/metrics.py baseline guide`（3 品手工计时，30 分钟）拿到基线；
+3. `agent_gap` 占 54–61% 是**编排税**，必须主动说，别等被问；
+4. GMV / ROI 当前为 0，不报、不换算、不用「约」。
+
 #### 6.1 T+2 / T+7 / T+20 数据回流（必做，否则第二批无法"放大赢家"）
 **回流不再是"记得就填"**：排期与到期提醒已脚本化（`scripts/backflow.py`，2026-11-12 新增）。
 
@@ -1080,6 +1125,8 @@ python3 scripts/backflow.py traffic --ttl-id <id> \
 ## References
 
 - `references/results-matrix.md`：**成果与边界矩阵（作品视图）**——已验证闭环 / 未验证缺口、量化指标、事故→规则→回归测试追溯案例、可复用资产与路线图。对外介绍或评审先读这份。
+  **§2.5 效能指标**是唯一对外口径：L0 交付 / L1 效率 / L2 质量 / L3 成本，全部由 `scripts/metrics.py` 生成，
+  含「必须一起说的三件事」（4.00× 是内部 A/B、agent 空转 54–61%、返工率分母偏保守）。数字与本表冲突时以本节为准。
 - `references/replay-log.md`：**各批复盘与真实 case 完整原文**——第二批 10 品、第三批后台回执、第四批站点商品模块、Case A/B/C、MY 首品 / batch12 / batch13、流程优化与耗时账本。主文件只留「改变动作」的结论，追溯结论来源读这里。
 - `references/erp-pitfalls.md`：**接口逆向与踩坑实录（出问题先查这个）**——完整成功时序、前端 chunk 逆向方法、
   `edit` 正误 body 对照、`batchOps` 四类 opsType、发布错误码表、1688 采集/授权坑、token 抓取原理、浏览器通道边界、发布前自检清单；

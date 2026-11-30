@@ -19,8 +19,10 @@
 用法：
   set -a; source .env; set +a
   python3 scripts/verify_batch.py --offers 946425355590,1036443288103 [--timeout 900] [--workers 3] [--json out.json]
+  # 快照模式（给 metrics.py 算端到端在售率；只跑一轮，不轮询）：
+  python3 scripts/verify_batch.py --all --json erp_data/onsale_snapshot.json
 
-退出码：0 全部 ACTIVATE / 3 有未激活或失败（详见输出）/ 2 输入问题
+退出码：0 全部 ACTIVATE（快照模式恒 0）/ 3 有未激活或失败（详见输出）/ 2 输入问题
 """
 import argparse
 import json
@@ -96,7 +98,9 @@ def judge_one(oid, log_rows, seller):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--offers", required=True, help="逗号分隔的 1688 货源ID")
+    ap.add_argument("--offers", default="", help="逗号分隔的 1688 货源ID（--all 时可省）")
+    ap.add_argument("--all", action="store_true",
+                    help="快照模式：一次判全部有发布记录的货源，只跑一轮，落 onsale_snapshot.json")
     ap.add_argument("--timeout", type=int, default=900, help="总超时秒数（默认900）")
     ap.add_argument("--workers", type=int, default=3, help="详情查询并发（默认3，别超4）")
     ap.add_argument("--interval", type=int, default=20, help="未激活时的轮询间隔秒")
@@ -105,6 +109,17 @@ def main():
     a = ap.parse_args()
 
     offers = [x.strip() for x in a.offers.split(",") if x.strip()]
+    if a.all:
+        # 快照模式（2026-11-30，P0-L0）：分母=近 31 天有发布记录的全部货源，
+        # 只跑一轮，不做轮询——目的是给 metrics.py 算「端到端在售率」，
+        # 不是为了等某个品转 ACTIVATE（那用按 offers 的循环模式）。
+        try:
+            logs_all = fetch_logs_all()
+        except Exception as e:
+            print("[vb] 拉日志失败（%s）" % str(e)[:120])
+            return 2
+        offers = sorted(logs_all.keys())
+        print("[vb] 快照模式：%d 个有发布记录的货源" % len(offers))
     if not offers:
         print("[vb] 无 offer", file=sys.stderr)
         return 2
@@ -147,6 +162,8 @@ def main():
 
         if all(res[o].get("done") for o in offers):
             break
+        if a.all:
+            break                      # 快照模式只跑一轮，未激活的如实记状态
         if time.time() > deadline:
             print("[vb] ⚠ 超时 %ds，仍有 %d 品未激活"
                   % (a.timeout, sum(1 for o in offers if not res[o].get("on_sale"))))
@@ -160,9 +177,12 @@ def main():
     if a.json:
         os.makedirs(os.path.dirname(os.path.abspath(a.json)), exist_ok=True)
         json.dump({"generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                   "elapsed_s": round(dur, 1), "results": res},
+                   "elapsed_s": round(dur, 1), "mode": "snapshot" if a.all else "poll",
+                   "total": len(offers), "on_sale": n_on, "results": res},
                   open(a.json, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         print("[vb] → %s" % a.json)
+    if a.all:
+        return 0                   # 快照模式不拿「全部在售」当成功条件，退出码恒 0
     return 0 if n_on == len(offers) else 3
 
 

@@ -213,12 +213,22 @@ def _mk(t, is_write=False):
 
 # ─────────────────────────── 事件写入 ───────────────────────────
 
+# 任务级追踪的口径字段（2026-11-30 企业级改造 P6）：诊断/修复/评测链路
+# 通过 ctx 透传，允许键固定如下，未知键丢弃（防口径漂移）；快照本体不进
+# 轨迹行，只记落盘 ref（trace 行保持轻量，快照进 erp_data/_run/recovery/）。
+CTX_KEYS = ("operation_id", "model_name", "model_version", "prompt_version",
+            "knowledge_version", "policy_version", "input_snapshot_ref",
+            "before_snapshot_ref", "after_snapshot_ref", "verification_result",
+            "final_status", "diagnosis_source", "confidence", "error_category")
+
+
 def event(action, stage="", tool="", status="success", product_id=None, attempt=1,
           error=None, duration_ms=None, retryable=None, human_intervention=None,
-          task=None, **meta):
+          task=None, ctx=None, **meta):
     """写一条事件。签名宽松，失败静默——计时/日志不能反过来搞挂主流程。
 
     status: start | success | failed | unknown | hold | info
+    ctx: 口径字段 dict（见 CTX_KEYS），非白名单键忽略；一切内容过 redact。
     """
     try:
         _seq[0] += 1
@@ -248,6 +258,8 @@ def event(action, stage="", tool="", status="success", product_id=None, attempt=
             line["human_intervention"] = human_intervention
         if meta:
             line["meta"] = meta
+        if ctx:
+            line["ctx"] = {k: v for k, v in ctx.items() if k in CTX_KEYS}
         line = redact(line)
         os.makedirs(trace_dir(), exist_ok=True)
         with open(trace_path(tid), "a", encoding="utf-8") as f:
@@ -337,6 +349,56 @@ def cmd_trace(a):
     return 0
 
 
+def cmd_timeline(a):
+    """任务执行时间线（2026-11-30 P6）：按 stage 聚合事件序，替代肉眼读 jsonl。
+
+    输出每行 = stage 的一次执行段：attempt 次数、终态、累计耗时、错误。
+    断点恢复/重试过程一眼可还原（同一 stage 多 attempt 合并成一段）。"""
+    rows = read_trace(a.task_id)
+    if not rows:
+        print("[timeline] task %s 无记录" % a.task_id)
+        return 1
+    segs, cur = [], None
+    for r in rows:
+        key = r.get("stage", "-")
+        if cur is None or cur["key"] != key:
+            cur = {"key": key, "stage": key, "first_action": r.get("action", "-"),
+                   "attempts": set(), "last_status": None, "ms": 0.0,
+                   "t0": r.get("timestamp", ""), "t1": r.get("timestamp", ""),
+                   "error_type": None, "human": False, "verification": None}
+            segs.append(cur)
+        cur["attempts"].add(r.get("attempt", 1))
+        if r.get("status") in ("success", "failed", "unknown", "hold", "succeeded"):
+            cur["last_status"] = r["status"]
+        cur["ms"] += r.get("duration_ms") or 0.0
+        cur["t1"] = r.get("timestamp", cur["t1"])
+        if r.get("error_type"):
+            cur["error_type"] = r["error_type"]
+        ctx = r.get("ctx") or {}
+        if ctx.get("verification_result"):
+            cur["verification"] = ctx["verification_result"]
+        if r.get("human_intervention") or r.get("action") == "human_approve":
+            cur["human"] = True
+    for s in segs:
+        marks = []
+        if len(s["attempts"]) > 1:
+            marks.append("attempts=%d" % len(s["attempts"]))
+        if s["error_type"]:
+            marks.append("err=%s" % s["error_type"])
+        if s["human"]:
+            marks.append("human")
+        if s["verification"]:
+            marks.append("verify=%s" % s["verification"])
+        print("%-14s %-16s %-10s %8.0fms  %s" % (
+            s["stage"], s["first_action"], s["last_status"] or "-", s["ms"], " ".join(marks)))
+    total = sum(s["ms"] for s in segs)
+    final = rows[-1]
+    print("─" * 58)
+    print("task=%s events=%d 总耗时≈%.0fs 末态=%s" % (
+        a.task_id, len(rows), total / 1000.0, final.get("status")))
+    return 0
+
+
 def cmd_tasks(a):
     """列最近任务：末行状态即任务当前结论。"""
     items = []
@@ -405,6 +467,8 @@ def main(argv=None):
     p = sub.add_parser("trace"); p.add_argument("--task-id", required=True)
     p.add_argument("--status", default="")
     p.set_defaults(fn=cmd_trace)
+    p = sub.add_parser("timeline", help="任务执行时间线（按阶段聚合）")
+    p.add_argument("--task-id", required=True); p.set_defaults(fn=cmd_timeline)
     p = sub.add_parser("tasks"); p.add_argument("--limit", type=int, default=15)
     p.set_defaults(fn=cmd_tasks)
     p = sub.add_parser("failures"); p.add_argument("--limit", type=int, default=20)

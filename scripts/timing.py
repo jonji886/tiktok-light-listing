@@ -28,7 +28,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LEDGER_DIR = os.path.join(ROOT, "erp_data", "_run", "timing")
+# TT_TIMING_DIR 让测试/演练把账本写到临时目录，不污染真实批次（2026-11-30 修）
+# 事故：tests 继承 .current_run → 往 20261126_my10d 追加 167 条测试 span，
+# 把该批墙钟从 3h 撑到 93h（跨天），导致 min/品 不可用。
+LEDGER_DIR = os.environ.get("TT_TIMING_DIR") or os.path.join(ROOT, "erp_data", "_run", "timing")
 CURRENT = os.path.join(ROOT, "erp_data", "_run", ".current_run")
 
 

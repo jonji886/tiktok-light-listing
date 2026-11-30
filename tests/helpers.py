@@ -2,6 +2,11 @@
 """测试公共装配：把 scripts/ 与 run 目录挂上 sys.path，全部离线可跑。"""
 import os
 import sys
+import tempfile
+
+# 同上：单个测试文件直接跑（不经 run.py）时也要隔离账本（2026-11-30）
+os.environ.setdefault("TT_TIMING_DIR", os.path.join(tempfile.gettempdir(), "tll_test_timing"))
+os.environ.setdefault("TT_RUN", "unittest")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "scripts")

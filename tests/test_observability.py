@@ -246,3 +246,71 @@ class TestTraceQueryCLI(unittest.TestCase):
                        error={"error_type": "api_timeout", "error_code": "E1"})
         rc, out = self._run_cli("stats", "--task-id", tid)
         self.assertIn("api_timeout", out)
+
+
+class TestCtxPassthrough(unittest.TestCase):
+    """2026-11-30 P6：诊断/修复链路的口径字段（模型/Prompt/知识版本、快照引用、
+    验证结果）经 ctx 白名单透传，非白名单键丢弃，且整体过脱敏。"""
+
+    def test_whitelist_keys_pass(self):
+        tid = agentlog.new_task_id("tctx")
+        agentlog.event("recovery_op", task=tid, stage="recovery",
+                       ctx={"knowledge_version": "kb-abc", "prompt_version": "diag-v2",
+                            "model_name": "deepseek-chat", "operation_id": "op1",
+                            "before_snapshot_ref": "/x/before.json",
+                            "after_snapshot_ref": "/x/after.json",
+                            "verification_result": "pass", "final_status": "on_sale",
+                            "confidence": 0.9, "error_category": "DATA_VALIDATION",
+                            "diagnosis_source": "rule", "policy_version": "2026-11-30",
+                            "model_version": "v1", "input_snapshot_ref": "/x/in.json",
+                            "execution_stage": "publish"})
+        row = agentlog.read_trace(tid)[-1]
+        for k in ("knowledge_version", "operation_id", "verification_result",
+                  "final_status", "error_category"):
+            self.assertIn(k, row["ctx"], k)
+
+    def test_non_whitelist_dropped(self):
+        tid = agentlog.new_task_id("tctx2")
+        agentlog.event("x", task=tid, ctx={"rogue_key": "x", "knowledge_version": "k"})
+        row = agentlog.read_trace(tid)[-1]
+        self.assertNotIn("rogue_key", row["ctx"])
+
+    def test_ctx_redacted(self):
+        tid = agentlog.new_task_id("tctx3")
+        jwt = ".".join(["eyJhbGciOiIxIn0", "eyJzdWIiOiIxIn0", "z" * 30])
+        agentlog.event("x", task=tid, ctx={"verification_result": jwt})
+        raw = open(agentlog.trace_path(tid), encoding="utf-8").read()
+        self.assertNotIn(jwt, raw)
+
+
+class TestTimelineCLI(unittest.TestCase):
+    def test_timeline_groups_attempts(self):
+        tid = agentlog.new_task_id("ttl")
+        agentlog.event("stage_start", task=tid, stage="claim", status="start", attempt=1)
+        agentlog.event("stage_failed", task=tid, stage="claim", status="failed",
+                       attempt=1, error={"error_type": "api_timeout"})
+        agentlog.event("stage_ok", task=tid, stage="claim", status="success",
+                       attempt=2, duration_ms=500,
+                       ctx={"verification_result": "pass"})
+        agentlog.event("task_done", task=tid, stage="done", status="succeeded")
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = agentlog.main(["timeline", "--task-id", tid])
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("claim", out)
+        self.assertIn("attempts=2", out)
+        self.assertIn("verify=pass", out)
+        self.assertIn("err=api_timeout", out)
+
+    def test_timeline_missing_task(self):
+        rc, out = self._run_cli_safe("timeline", "--task-id", "nonexistent_zz")
+        self.assertEqual(rc, 1)
+
+    def _run_cli_safe(self, *argv):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = agentlog.main(list(argv))
+        return rc, buf.getvalue()

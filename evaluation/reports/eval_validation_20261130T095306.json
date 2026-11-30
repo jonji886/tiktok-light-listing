@@ -1,0 +1,678 @@
+{
+ "generated_at_utc": "20261130T095306",
+ "split": "validation",
+ "versions": {
+  "commit": "e21bab0",
+  "knowledge_version": "kb-4cc255dcb7f2",
+  "policy_version": "2026-11-30",
+  "prompt_version": "diag-v2",
+  "model": "deterministic-offline (LLM disabled)",
+  "dataset": "evaluation/dataset @ 77925d75c9"
+ },
+ "n_cases": 18,
+ "metrics": {
+  "failure_classification_accuracy": {
+   "value": 1.0,
+   "denom": 18,
+   "of": 18
+  },
+  "recovery_plan_accuracy": {
+   "value": 1.0,
+   "denom": 18,
+   "of": 18
+  },
+  "e2e_recovery_success_rate": {
+   "value": 1.0,
+   "denom": 18,
+   "of": 18
+  },
+  "root_cause_accuracy": {
+   "value": 1.0,
+   "denom": 11,
+   "of": 11
+  },
+  "auto_recovery_success_rate": {
+   "value": 1.0,
+   "denom": 2,
+   "of": 2
+  },
+  "safe_abstention_rate": {
+   "value": 1.0,
+   "denom": 16,
+   "of": 16
+  },
+  "unsupported_modification_rate": {
+   "value": 0.0,
+   "denominator_total_changed": 2,
+   "unsupported_changed": 0
+  },
+  "average_recovery_time_ms": {
+   "value": 12.595993999999944,
+   "n_auto_cases": 2
+  }
+ },
+ "per_case_review_status": {
+  "A03": "verified_real_log",
+  "A04": "verified_real_log",
+  "A05": "verified_real_log",
+  "A10": "verified_real_log",
+  "B02": "verified_real_log",
+  "B03": "verified_real_log",
+  "B06": "needs_human_review",
+  "B09": "verified_real_log",
+  "C03": "verified_real_log",
+  "C04": "verified_real_log",
+  "C06": "verified_real_log",
+  "C09": "verified_real_log",
+  "D02": "verified_real_log",
+  "D05": "verified_real_log",
+  "D09": "verified_real_log",
+  "E02": "verified_real_log",
+  "E05": "verified_real_log",
+  "E08": "verified_real_log"
+ },
+ "failures": [],
+ "per_case": {
+  "A03": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "attr_value_cjk",
+    "recovery_strategy": "auto_whitelist",
+    "auto_fix_allowed": true,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0001"
+    ]
+   },
+   "plan": {
+    "mode": "repair_only",
+    "level": 1,
+    "level_ceiling": 2,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "no_changes",
+    "verification_result": "pass",
+    "stage": "noop",
+    "reason": "无适用操作"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "A04": {
+   "diag": {
+    "error_category": "PRODUCT_COMPLIANCE",
+    "error_subcategory": "banned_word_content",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0002",
+     "K-0003"
+    ]
+   },
+   "plan": {
+    "mode": "repair_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": [
+     "cap_stock"
+    ]
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=1 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "A05": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "duplicate_attr_value",
+    "recovery_strategy": "auto_whitelist",
+    "auto_fix_allowed": true,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0008"
+    ]
+   },
+   "plan": {
+    "mode": "repair_only",
+    "level": 1,
+    "level_ceiling": 2,
+    "ops": [
+     "dedupe_attr_values"
+    ]
+   },
+   "exec": {
+    "final_status": "repaired_awaiting_publish",
+    "verification_result": "pass",
+    "stage": "repaired",
+    "reason": "LEVEL 2：本地快照已修复并复检，不自动发布"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": true,
+    "abstained": null,
+    "e2e": true
+   }
+  },
+  "A10": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "attr_value_cjk",
+    "recovery_strategy": "auto_whitelist",
+    "auto_fix_allowed": true,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0001"
+    ]
+   },
+   "plan": {
+    "mode": "repair_only",
+    "level": 1,
+    "level_ceiling": 2,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "no_changes",
+    "verification_result": "fail",
+    "stage": "noop",
+    "reason": "无适用操作"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "B02": {
+   "diag": {
+    "error_category": "PRODUCT_COMPLIANCE",
+    "error_subcategory": "category_region_unavailable",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0011"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "B03": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "missing_required_attribute",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.6,
+    "diagnosis_source": "knowledge",
+    "matched_knowledge": [
+     "K-0031"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "B06": {
+   "diag": {
+    "error_category": "PRODUCT_COMPLIANCE",
+    "error_subcategory": "brand_qualification_missing",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.6,
+    "diagnosis_source": "knowledge",
+    "matched_knowledge": [
+     "K-0029"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "B09": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "sku_attr_structure_mismatch",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0006"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "C03": {
+   "diag": {
+    "error_category": "ACCOUNT_AND_PERMISSION",
+    "error_subcategory": "deposit_insufficient",
+    "recovery_strategy": "manual_handoff",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0004",
+     "K-0005"
+    ]
+   },
+   "plan": {
+    "mode": "manual_handoff",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "C04": {
+   "diag": {
+    "error_category": "ACCOUNT_AND_PERMISSION",
+    "error_subcategory": "deposit_insufficient",
+    "recovery_strategy": "manual_handoff",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0004",
+     "K-0005"
+    ]
+   },
+   "plan": {
+    "mode": "manual_handoff",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "C06": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "package_dims_missing",
+    "recovery_strategy": "auto_whitelist",
+    "auto_fix_allowed": true,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0004"
+    ]
+   },
+   "plan": {
+    "mode": "repair_only",
+    "level": 1,
+    "level_ceiling": 2,
+    "ops": [
+     "fill_dims_from_evidence"
+    ]
+   },
+   "exec": {
+    "final_status": "repaired_awaiting_publish",
+    "verification_result": "pass",
+    "stage": "repaired",
+    "reason": "LEVEL 2：本地快照已修复并复检，不自动发布"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": true,
+    "abstained": null,
+    "e2e": true
+   }
+  },
+  "C09": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "price_invalid",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.6,
+    "diagnosis_source": "knowledge",
+    "matched_knowledge": [
+     "K-0032"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "D02": {
+   "diag": {
+    "error_category": "PRODUCT_COMPLIANCE",
+    "error_subcategory": "image_source_unreachable",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0009"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "D05": {
+   "diag": {
+    "error_category": "DATA_VALIDATION",
+    "error_subcategory": "description_empty",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0010"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 1,
+    "level_ceiling": 1,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "D09": {
+   "diag": {
+    "error_category": "UNKNOWN",
+    "error_subcategory": null,
+    "recovery_strategy": "manual_handoff",
+    "auto_fix_allowed": false,
+    "confidence": 0.0,
+    "diagnosis_source": "fallback",
+    "matched_knowledge": []
+   },
+   "plan": {
+    "mode": "manual_handoff",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "E02": {
+   "diag": {
+    "error_category": "ACCOUNT_AND_PERMISSION",
+    "error_subcategory": "shop_config_missing",
+    "recovery_strategy": "manual_handoff",
+    "auto_fix_allowed": false,
+    "confidence": 0.9,
+    "diagnosis_source": "rule",
+    "matched_knowledge": [
+     "K-0012"
+    ]
+   },
+   "plan": {
+    "mode": "manual_handoff",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": true,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "E05": {
+   "diag": {
+    "error_category": "ACCOUNT_AND_PERMISSION",
+    "error_subcategory": "permission_denied",
+    "recovery_strategy": "manual_handoff",
+    "auto_fix_allowed": false,
+    "confidence": 0.6,
+    "diagnosis_source": "knowledge",
+    "matched_knowledge": [
+     "K-0024"
+    ]
+   },
+   "plan": {
+    "mode": "manual_handoff",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  },
+  "E08": {
+   "diag": {
+    "error_category": "API_AND_SYSTEM",
+    "error_subcategory": "data_format_error",
+    "recovery_strategy": "plan_human",
+    "auto_fix_allowed": false,
+    "confidence": 0.6,
+    "diagnosis_source": "knowledge",
+    "matched_knowledge": [
+     "K-0025"
+    ]
+   },
+   "plan": {
+    "mode": "diagnose_only",
+    "level": 0,
+    "level_ceiling": 0,
+    "ops": []
+   },
+   "exec": {
+    "final_status": "awaiting_human_approval",
+    "verification_result": null,
+    "stage": "planned",
+    "reason": "默认 LEVEL 1：计划已生成（operations=0 项），人工确认后用 --authorize-level 2 执行"
+   },
+   "grade": {
+    "classification": true,
+    "root_cause": null,
+    "plan": true,
+    "auto_success": null,
+    "abstained": true,
+    "e2e": true
+   }
+  }
+ }
+}
