@@ -527,6 +527,10 @@ def _do_next_locked(st, stage):
     if r == "hold":
         agentlog.event("stage_hold", stage=stage, status="hold", attempt=attempt,
                        product_id=oid, tool="publish_one")
+        # 人工在环时长的起点（2026-11-30）：approve 时用它算 wait_minutes，
+        # 供 metrics.py 的 HIR 层统计「人工在环分钟/品」。暂停时长即人工成本。
+        st["hold_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+        st["hold_stage"] = stage
         save(st)
         return 5
     if r is not True:
@@ -574,6 +578,17 @@ def cmd_next(a):
 
 def cmd_approve(a):
     st = load(a.offer_id)
+    # 人工在环时长：hold → approve 的墙钟差（2026-11-30 新增，喂 metrics.py HIR 层）
+    wait_min = None
+    hold_at = st.get("hold_at")
+    if hold_at:
+        try:
+            t0 = datetime.datetime.strptime(hold_at[:19], "%Y-%m-%dT%H:%M:%S")
+            wait_min = round((datetime.datetime.now() - t0).total_seconds() / 60.0, 2)
+            if wait_min < 0:      # 时钟回拨/跨时区 → 记未知，不记负数
+                wait_min = None
+        except ValueError:
+            wait_min = None
     if a.which == "edit":
         if st["stage"] != "edit_dry" or not st.get("edit_dry_rc") == 0:
             print("[pipe] ⚠ 当前不在待确认 edit 状态（stage=%s）" % st["stage"])
@@ -582,12 +597,18 @@ def cmd_approve(a):
     elif a.which == "images":
         st["approved"].append("images")
         st["stage"] = "apply"
+    st.pop("hold_at", None)
+    hold_stage = st.pop("hold_stage", None)
     save(st)
     # 人工授权与具体任务绑定：记入该 task_id 轨迹（CP1/CP2 审计线索）
     _bind_task(st)
     agentlog.event("human_approve", stage=st["stage"], status="success",
                    product_id=st["offer_id"], tool="publish_one",
-                   meta={"which": a.which})
+                   meta={"which": a.which,
+                         "wait_minutes": wait_min,
+                         "hold_stage": hold_stage})
+    if wait_min is not None:
+        print("[pipe] 人工在环 %.2f 分钟（已计入 HIR 指标）" % wait_min)
     print("[pipe] approved: %s → stage=%s（跑 next 继续）" % (a.which, st["stage"]))
     return 0
 

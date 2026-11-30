@@ -8,11 +8,19 @@
   数字，收成一张**每个指标都有分母**的表；取不到的标 INSUFFICIENT_DATA，
   不清零、不外推、不用旧快照顶替。
 
-四层口径（详见 config/metrics.yaml 注释）：
+四层口径 + 一层人机协作（详见 config/metrics.yaml 注释）：
   L0 交付  首次发布成功率、最终成功率、端到端在售率（平台 ACTIVATE / 发布 success）
   L1 效率  批次墙钟、脚本实占、agent 空转、分钟/品、人工基线对比（提效倍数）
   L2 质量  返工率、返工耗时、发布失败原因分布（快的同时有没有变糙）
   L3 成本  ¥/品（LinkFox 点 + 百炼次 + Aidge 张，单价见 config/metrics.yaml）
+  HIR 人机  人工介入次数/品、人工在环分钟/品（2026-11-30 新增）
+
+为什么加 HIR：L1 只说明「机器跑多快」，HIR 才说明「人还得插手几次」。
+一个 0 次人工介入的流水线和一个每品都要点两次的流水线，墙钟可以一样，价值差一倍。
+
+文档同步（数字不靠人记）：
+  python3 scripts/doc_consistency.py write   # 把现算值回写到 README/docs 的绑定点
+  python3 scripts/doc_consistency.py check   # CI：不一致即退出码 1
 
 用法：
   python3 scripts/metrics.py report                # markdown 到 stdout
@@ -53,6 +61,7 @@ DEFAULT_PATHS = {
     "baseline": "erp_data/baseline.csv",
     "cost_ledger": "erp_data/_run/cost.jsonl",
     "rework": "erp_data/rework.csv",
+    "trace_dir": "erp_data/_run/trace",
 }
 
 BASELINE_HEADER = ["date", "kind", "items", "minutes", "minutes_per_item", "operator", "note"]
@@ -150,8 +159,12 @@ def union_len(intervals):
 
 
 def M(layer, name, num, den, unit="", note="", min_sample=20, den_label="全部"):
-    """一条指标。den is None/0 → INSUFFICIENT_DATA；den < min_sample → SMALL_SAMPLE。"""
-    if den in (None, 0):
+    """一条指标。num/den 任一缺失 → INSUFFICIENT_DATA；den < min_sample → SMALL_SAMPLE。
+
+    num 为 None 也算缺（2026-11-30：HIR 的「在环分钟」在没有 wait_minutes 时是未知，
+    不是 0）；否则 float(None) 会直接抛 TypeError。
+    """
+    if den in (None, 0) or num is None:
         return dict(layer=layer, name=name, value=None, num=num, den=den, unit=unit,
                     status="INSUFFICIENT_DATA", note=note or "无分母（数据未采集）",
                     den_label=den_label)
@@ -187,6 +200,8 @@ def fmt_metric(m):
         val = "%.3f" % m["value"]
     if m.get("fro"):
         return val, m["fro"]
+    if m.get("num") is None:
+        return val, "—"
     fro = "—" if m["den"] in (None, 0) else "%s/%s %s" % (m["num"], m["den"], m["den_label"])
     return val, fro
 
@@ -394,13 +409,14 @@ def l1(cfg, prefer_run=""):
                          f_run, rf["wall_per_item"]), 2, "对比批次",
                       fro="%.2f ÷ %.2f min/品" % (rb["wall_per_item"], rf["wall_per_item"])))
 
+    med = None
     if valid:
         med = statistics.median([r["wall_per_item"] for r in valid if r["wall_per_item"]])
         out.append(MR("L1", "有效批次单耗中位数", med, "min",
                       "仅 valid 批次，剔除异常跨度与品数未知批次", len(valid), "批"))
     ctx = dict(runs=runs, excluded=excluded, manual_baseline=man, auto_baseline=aut,
                auto_mpi=auto_mpi, auto_src=auto_src, manual_mpi=manual_mpi,
-               valid_runs=len(valid),
+               median_mpi=med, valid_runs=len(valid),
                ab=dict(base=b_run, fast=f_run,
                        base_mpi=(rb["wall_per_item"] if rb else None),
                        fast_mpi=(rf["wall_per_item"] if rf else None),
@@ -505,25 +521,66 @@ def l3(cfg):
                      prices=price_table(cfg))
 
 
+# ── HIR 人机协作 ───────────────────────────────────────────────────────────
+def hir(cfg):
+    """人工介入成本：决定「这套东西能不能替人」的指标，不是「跑多快」。
+
+    口径（分母统一为「有轨迹的任务数」，即一个 task = 一个货源）：
+      人工介入次数/品 = human_approve 事件数 / 任务数
+      人工在环分钟/品 = Σ meta.wait_minutes / 任务数
+    数据源：erp_data/_run/trace/*.jsonl（publish_one 在 CP1/CP2 授权时写入）。
+    纪律：老事件没有 wait_minutes 不算 0，不进分子，单列 missing_wait 计数。
+    """
+    d = cpath(cfg, "trace_dir")
+    files = sorted(glob.glob(os.path.join(d, "*.jsonl")))
+    tasks, approves, waits, nowait = set(), 0, 0.0, 0
+    for p in files:
+        for r in read_jsonl(p):
+            tid = r.get("task_id")
+            if tid:
+                tasks.add(tid)
+            if r.get("action") == "human_approve":
+                approves += 1
+                w = (r.get("meta") or {}).get("wait_minutes")
+                if isinstance(w, (int, float)):
+                    waits += float(w)
+                else:
+                    nowait += 1
+    n = len(tasks)
+    ms = cint(cfg, "hir.min_samples", 3)
+    zero_note = ""
+    if n and not approves:
+        zero_note = "⚠ 0 次介入 ≠ 全自动：这批任务走 driver 直发，没经过 CP1/CP2（见 README 已知限制）；"
+    out = [M("HIR", "人工介入次数/品", approves if n else None, n, "",
+             zero_note + "CP1/CP2 授权事件数 / 有轨迹任务数", ms, "任务"),
+           M("HIR", "人工在环分钟/品", round(waits, 2) if (n and waits) else None, n, "min",
+             "Σ wait_minutes / 任务数；%d 条授权事件缺时长（老埋点）不入分子" % nowait,
+             ms, "任务")]
+    return out, dict(trace_files=len(files), tasks=n, approves=approves,
+                     wait_minutes=round(waits, 2), missing_wait=nowait)
+
+
 # ── 渲染 ────────────────────────────────────────────────────────────────────
 def build(cfg, prefer_run=""):
     l0m, l0c = l0(cfg)
     l1m, l1c = l1(cfg, prefer_run)
     l2m, l2c = l2(cfg, l0c)
     l3m, l3c = l3(cfg)
+    hm, hc = hir(cfg)
     return dict(generated=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                layers={"L0": l0m, "L1": l1m, "L2": l2m, "L3": l3m},
-                ctx=dict(l0=l0c, l1=l1c, l2=l2c, l3=l3c))
+                layers={"L0": l0m, "L1": l1m, "L2": l2m, "L3": l3m, "HIR": hm},
+                ctx=dict(l0=l0c, l1=l1c, l2=l2c, l3=l3c, hir=hc))
 
 
 def render_md(rep, cfg):
     c = rep["ctx"]
-    L = ["# 效能指标报告（L0 交付 / L1 效率 / L2 质量 / L3 成本）", "",
+    L = ["# 效能指标报告（L0 交付 / L1 效率 / L2 质量 / L3 成本 / HIR 人机协作）", "",
          "> 生成 %s｜口径单一来源 `config/metrics.yaml`｜"
          "纪律：每项带分母，无数据标 INSUFFICIENT_DATA，不清零不外推。" % rep["generated"], ""]
     names = {"L0": "L0 交付（能不能稳定交付）", "L1": "L1 效率（人效提了多少）",
-             "L2": "L2 质量（快的同时有没有变糙）", "L3": "L3 成本（一遍铺货花多少钱）"}
-    for k in ("L0", "L1", "L2", "L3"):
+             "L2": "L2 质量（快的同时有没有变糙）", "L3": "L3 成本（一遍铺货花多少钱）",
+             "HIR": "HIR 人机协作（人工还得插手多少次）"}
+    for k in ("L0", "L1", "L2", "L3", "HIR"):
         L += ["## " + names[k], "", "| 指标 | 值 | 分子/分母 | n | 状态 | 口径/备注 |",
               "|---|---|---|---|---|---|"]
         for m in rep["layers"][k]:

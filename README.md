@@ -1,47 +1,124 @@
 # tiktok-light-listing
 
-> 一个真实业务闭环驱动的 **AI Agent 工程项目**：用 Agent Skill + Python CLI + ERP 接口集成，把 TikTok Shop 跨境「铺货」（选品 → 1688 采集 → 认领 → 图片本地化 → 定价 → 发布 → 回查）的六段人工链路，收敛成一条**有状态、可断点续跑、写操作需人工授权、任务级可观测**的自动化流水线；并叠加 **AI 故障诊断自愈（Intelligent Failure Recovery）+ 可靠性评测（Evaluation Framework）+ 全链路可观测（Observability）** 三块企业级能力。
+> **把 TikTok Shop 跨境铺货的六段人工链路，压成一条可授权、可回滚、可自诊断的流水线。**
+>
+> 单店实测：**<!--v:L1/有效批次单耗中位数-->5.68<!--/v--> 分钟/品**（行业人工口径 15–20 分钟/品）· 平台在售率 **<!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->** · 首次发布成功率 **<!--v:L0/首次发布成功率-->92.5%（86/93）<!--/v-->** · 离线回归 **<!--v:n/tests-->470<!--/v--> 项**
+>
+> 差异点不是「能自动发」，而是**发失败能自己诊断到根因、只修白名单内的确定性错误、拿不准就交回人**：50 条 golden set 上安全弃权 100%、无依据修改 0。
 
 ![format](https://img.shields.io/badge/format-Agent%20Skill-6E4AFF)
 ![python](https://img.shields.io/badge/python-3.8%2B-3776AB)
-![tests](https://img.shields.io/badge/offline%20tests-456-brightgreen)
+![tests](https://img.shields.io/badge/offline%20tests-passing-brightgreen)
 ![eval](https://img.shields.io/badge/golden%20eval-50%20cases%20%C2%B7%208%20metrics-brightgreen)
 ![deps](https://img.shields.io/badge/dependencies-stdlib%20only-success)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ---
 
+## 0. 三十秒看懂
+
+| 维度 | 内容 |
+|---|---|
+| **问题** | 1688 一件代发 → 国内货代 → TikTok 中转仓。单店铺 150 款，六个环节每环几十次手工点击，真正的大头是**逐张判定并清理 1688 素材里的中文 B2B 招商图** |
+| **做法** | 判断归 LLM（整图质量判定/异常分析/编排决策），执行归 Python（<!--v:n/scripts-->78<!--/v--> 个脚本，核心零第三方依赖），两者只通过 CLI 契约耦合；**写线上必须人工点名** |
+| **结果** | 在售 **<!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->**、首次成功率 **<!--v:L0/首次发布成功率-->92.5%（86/93）<!--/v-->**、含重试 **<!--v:L0/最终发布成功率-->97.8%（91/93）<!--/v-->**、返工率 **<!--v:L2/返工率-->11.4%（4/35）<!--/v-->**，全部有分母、可复算 |
+| **可复现** | `python3 tests/run.py` → <!--v:n/tests-->470<!--/v--> 项离线测试，不联网、不需要 ERP 账号与 token |
+| **未验证** | 成交 0 单（冷启动）、工具成本无账本、人工基线未自测 —— 见 §10，逐条列明不藏 |
+
+**这套数字不靠人记**：README 里每个指标都是绑定点，值由 `scripts/metrics.py` 现算，`scripts/doc_consistency.py check` 不一致就红。机制见 §8.1。
+
 ## 1. 解决什么问题
 
-跨境小卖家（1688 一件代发 → 国内货代 → TikTok 中转仓，店铺主营家居用品）铺 150 款商品 ≈ **40 小时纯体力活**：六个环节每个都要人工点几十下，而真正的大头是逐张判定并清理 1688 素材里的中文 B2B 招商图。
+跨境小卖家（1688 一件代发 → 国内货代 → TikTok 中转仓，店铺主营家居用品）铺 150 款商品，按行业公开的人工口径需 **<!--v:b/industry_lo-->15<!--/v-->–<!--v:b/industry_hi-->20<!--/v--> 分钟/品**（折 **<!--v:b/hours_lo-->37.5<!--/v-->–<!--v:b/hours_hi-->50.0<!--/v--> 小时**）。
+口径来源与可信级别见 `config/metrics.yaml → baseline.*`：店小秘/数字酋长/马帮/妙手/货叮咚五家公开数据，**全部 THIRD_PARTY_ONLY（厂商自述，无可核原始研究）**，且离散度极大（10–60 分钟/品）。我们只用区间，不报单点，也不当实测基线。
+
+低效的根源不是点击多，而是**判断密度**：每张 1688 图都要人看一眼「有没有中文水印、有没有 B2B 招商文案、要不要擦字、擦完像不像产品图」。这类判断不能靠 if-else 穷举，也不能全交给模型乱猜。
 
 这个项目的回答是把**判断与执行拆开**：
 
 - **Agent（LLM）**：任务理解、整图质量判定、异常分析、流程编排决策；
 - **SKILL.md**：把业务规程写成 Agent 可执行的确定性规则——阶段输入/输出/成功条件、哪些自动、哪些必须人工授权；
-- **Python CLI（48 个脚本，核心零第三方依赖）**：闸门校验、定价计算、报文构造、写操作、回查——所有确定性逻辑；
+- **Python CLI（<!--v:n/scripts-->78<!--/v--> 个脚本，核心零第三方依赖）**：闸门校验、定价计算、报文构造、写操作、回查——所有确定性逻辑；
 - **ERP 接口**：真实数据采集与发布，未公开内部接口 + 官方 OAuth/MCP 通道分层使用；
 - **人工接管**：登录、货代确认、发布授权、低置信度判定。
 
-## 2. 真实成果（不夸大）
+## 2. 结果（每项带分母，取不到就写 INSUFFICIENT_DATA）
+
+### L0 交付：能不能稳定交出去
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| 首次发布成功率 | **<!--v:L0/首次发布成功率-->92.5%（86/93）<!--/v-->** | 首次提交即 success 的货源 / 有发布记录的货源（按发布时间序，非 CSV 行序） |
+| 最终发布成功率 | **<!--v:L0/最终发布成功率-->97.8%（91/93）<!--/v-->** | 含重试后 success / 同上 |
+| 端到端在售率 | **<!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->** | 平台 `ACTIVATE` / 发布 success 且状态可判定 |
+| 在售状态可判定率 | <!--v:L0/在售状态可判定率-->98.8%（163/165）<!--/v--> | 可判定 / 发布 success；查询失败 = UNKNOWN，**不进失败分母** |
+
+> 在售数据来自 `verify_batch.py --all` 全量只读快照（2026-11-30T18:50），覆盖 169 个货源：ACTIVATE 162 / LOG_FAIL 4 / UNKNOWN 2 / SELLER_DEACTIVATED 1。
+> **95.9%（162/169）是错的报法**——那是把发布失败算进分母的混口径。
+
+### L1 效率：人效提了多少
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| 有效批次单耗中位数 | **<!--v:L1/有效批次单耗中位数-->5.68<!--/v--> min/品** | 4 个有效批次（已剔除跨天账本与品数未知批次） |
+| 编排提速倍数（内部 A/B） | <!--v:L1/编排提速倍数（内部 A/B）-->4.00×<!--/v--> | 同站点同目标 10 品，只切编排路径：15.93 → 3.98 min/品 |
+| 提效倍数（vs 人工） | <!--v:L1/提效倍数（vs 人工）-->INSUFFICIENT_DATA<!--/v--> | 人工基线未自测；行业区间折算见 §3 |
+| 单品行耗时（vs 人工） | <!--v:L1/单品行耗时（vs 人工）-->INSUFFICIENT_DATA<!--/v--> | 同上 |
+
+**必须一起说的**：4.00× 是**自动化内部 A/B**（v1 逐品 → v2 driver 批量 + 抽样判图），**不是对人手的倍数**；对人手仍缺实测基线，不拿行业宣传口径顶替。
+
+### L2 质量：快的同时有没有变糙
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| 返工率 | **<!--v:L2/返工率-->11.4%（4/35）<!--/v-->** | 人工返工品 / 品数已知批次累计品（4 批）；含 D2 类目缺失、D6 翻译漂移 |
+| 返工耗时/品 | <!--v:L2/返工耗时/品-->0.37<!--/v--> min | 返工人工分钟 / 同上分母 |
+| 发布失败率 | <!--v:L2/发布失败率-->7.5%（7/93）<!--/v--> | 1 − 首次发布成功率（同分母） |
+
+### L3 成本 / HIR 人机协作：一遍铺下来花多少钱、人还得插手几次
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| 工具成本/品 | <!--v:L3/工具成本/品-->INSUFFICIENT_DATA<!--/v--> | 单价表已建（LinkFox 点/百炼次/Aidge 张，逐项带 VERIFIED 时间），**账本 `cost.jsonl` 为空**——下一批开始记 |
+| 人工介入次数/品 | <!--v:HIR/人工介入次数/品-->0<!--/v--> | CP1/CP2 授权事件 / 有轨迹任务；当前批次走 driver 直发，**没经过 CP**，所以是 0 而不是「全自动」 |
+| 人工在环分钟/品 | <!--v:HIR/人工在环分钟/品-->INSUFFICIENT_DATA<!--/v--> | Σ `wait_minutes` / 任务数；埋点 2026-11-30 补齐，尚无样本 |
+
+> HIR 是 Agent 项目最该报的一项：**「自动化率」不等于「省了人」**。批量路径当前绕过人工检查点，所以这两格是空的——这是缺口，不是成绩。
+
+完整报告（含批次趋势、失败原因分布、单价表）：`python3 scripts/metrics.py report`。
+
+## 3. 价值换算（只用区间，不报单点倍数）
+
+| 项 | 算法 | 结果 |
+|---|---|---|
+| 行业人工口径 | <!--v:b/industry_lo-->15<!--/v-->–<!--v:b/industry_hi-->20<!--/v--> min/品 | 公开来源区间，THIRD_PARTY_ONLY |
+| 本流水线实测 | 有效批次中位数 | **<!--v:L1/有效批次单耗中位数-->5.68<!--/v--> min/品** |
+| 单品格差 | 行业下限 − 实测 / 行业上限 − 实测 | <!--v:b/saved_lo-->9.3<!--/v-->–<!--v:b/saved_hi-->14.3<!--/v--> min |
+| 折算倍数 | 行业区间 ÷ 实测 | **<!--v:b/ratio_lo-->2.64×<!--/v-->–<!--v:b/ratio_hi-->3.52×<!--/v-->** |
+| 150 品一批 | 行业区间 | <!--v:b/hours_lo-->37.5<!--/v-->–<!--v:b/hours_hi-->50.0<!--/v--> 小时 → 本流水线约 <!--v:b/hours_this-->14.2<!--/v--> 小时 |
+
+**这个倍数为什么写成区间**：行业数字全是厂商自述（卖 ERP 的人说手工慢，天然偏高），五家给的下沿 10–15、上沿 60，没有一家能给出可核验的原始研究。给单点倍数（比如「快 4 倍」）就是拿营销口径当证据。区间 + 来源级别是可辩护的写法。
+**要用单点，唯一路径是自测**：`python3 scripts/metrics.py baseline guide`，照流程做 3 品记秒表，登记后 L1 的「提效倍数（vs 人工）」自动从 `INSUFFICIENT_DATA` 变成实数。
+
+## 4. 已验证闭环（有证据的部分）
 
 | 成果 | 证据 |
 |---|---|
-| 全链路接口化闭环：采集→认领→编辑→发布→四路验证，TH/MY 多品真实在售（27 款平台侧 `ACTIVATE`） | `references/replay-log.md` 逐批记录；`erp_data` 本地快照 |
+| 全链路接口化闭环：采集→认领→编辑→发布→四路验证，TH/MY 多品真实在售（平台侧 `ACTIVATE` **<!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->**） | `references/replay-log.md` 逐批记录；`erp_data/onsale_snapshot.json` 全量判定 |
 | 单品全链路状态机 + 断点续跑 + 两个人工检查点（CP1 edit / CP2 图片） | `scripts/publish_one.py`，13 阶段 |
-| 一条命令铺货 N 品（波次预检→模板编辑→图片闸门→三闸→可选发布） | `scripts/batch_listing.py`，模板品目标 ≤15 分钟/品 |
+| 一条命令铺货 N 品（波次预检→模板编辑→图片闸门→三闸→可选发布） | `scripts/batch_listing.py` |
 | 五道发布前硬闸（选品/价格/图片/汉字与属性/商品卡质量），退出码 1 禁止发布 | `select_gate` / `price_gate` / `image_gate verify` / `prepublish_guard` / `listing_quality_gate` |
 | 失败路由：发布 fail 原文 → 15 条实测规则（诊断+修复命令+证据），黄金集 23 案例回测 100% 命中；未命中转 LLM 诊断后回填（数据飞轮） | `failure_router.py` + `config/failure_rules.json` |
 | **AI 故障诊断自愈（三层解耦）**：结构化知识库（33 条/四大类/带来源时效）→ 统一诊断管线（规则→知识→快照确定性核对→LLM 兜底，输出必经 schema）→ Planner/Executor 职责分离（默认 LEVEL 1、白名单确定性修复、幂等账本、超时先回查）→ 修复→校验→授权→重提→回查闭环 | `references/failure_knowledge/` + `scripts/recovery_*.py` + `config/recovery_policy.json` |
 | **可靠性评测**：50 条 Golden Dataset（5 类 ×10、dev/validation/test 三切分、47 条真实日志源）跑「诊断→规划→执行」全 Mock 链，8 指标含分母口径 + 版本对比；test 一次性验收抓到并修复 2 个知识缺陷 | `evaluation/`（dataset/runner/mock_erp/reports） |
-| 任务级可观测：task_id 全阶段轨迹（JSONL、写盘前统一脱敏）+ 阶段耗时账本 + 诊断/修复链路字段（模型/Prompt/知识版本、前后快照引用、验证结果）+ `timeline` 时间线查询 | `agentlog.py` / `timing.py`，2026-11-27 接入、2026-11-30 扩展 |
+| 任务级可观测：task_id 全阶段轨迹（JSONL、写盘前统一脱敏）+ 阶段耗时账本 + 诊断/修复链路字段 + `timeline` 时间线查询 | `agentlog.py` / `timing.py` |
 | 可靠性：写操作超时=结果未知禁止盲重试（先回查）、读操作指数退避+抖动 ≤3 次、任务级进程锁 | `erp_client._post` / `tasklock.py` + `tests/test_fault_recovery.py`（10 类故障场景 Mock） |
-| 离线回归 456 项（unit + integration + 故障场景 + 恢复链合同 + 评测 + 安全卫生），不联网 | `python3 tests/run.py` |
+| 离线回归 <!--v:n/tests-->470<!--/v--> 项（unit + integration + 故障场景 + 恢复链合同 + 评测 + 安全卫生 + 文档一致性），不联网 | `python3 tests/run.py` |
 | 定价全成本模型（佣金/手续费/物流藏价/退款预留/净利目标反推 markup 与采购价上限） | `pricing_calc.py --check/--limits` |
 
 **明确不是**：规模化无人值守运营。当前站点主攻 MY（TH/VN 存量维护），成交/出单/入池仍处冷启动验证期，未回填的经营指标在 `docs/evaluation.md` 中如实标「待采集」。
 
-## 3. 系统架构
+## 5. 系统架构
 
 ```
 用户输入 ──► Agent Runtime ──► SKILL.md（执行规程） ──► 编排层
@@ -79,7 +156,7 @@
 - **两层解耦**：业务规则层只吃本地快照 + `config/*.yaml` 阈值，不感知具体 ERP；适配层负责协议/鉴权/报文。换平台重写适配层，闸门/定价/SKU 校验/失败路由是可复用资产。
 - 判断（选什么、改哪张图、多少钱）归模型与规则；执行（发什么请求、怎么重试、怎么落盘）归确定性代码。两者只通过 CLI 契约耦合。
 
-## 4. 核心技术设计
+## 6. 核心技术设计
 
 **① 按「错了谁承担后果」划自动化边界**（不是按「能不能自动化」）：
 
@@ -104,7 +181,7 @@
 - **执行层**：`recovery_planner`（只出计划+前后预期真实演算）与 `recovery_executor`（幂等账本、前后快照、复检、LEVEL 0-3 授权、重提前先回查远端）职责分离；自动修复只认 7 个白名单纯函数（中文映射/长度/去重/库存/证据补重量尺寸），**AI 猜重量/尺寸/价格、执行 LLM 生成代码这类通道根本不存在**；
 - **验证层**：`evaluation/runner.py` 在 50 条 Golden Dataset 上离线跑全链（MockErp），8 项指标含明确分母（分类/根因/方案/自动恢复成功/安全弃权/无依据修改/端到端/耗时），知识库或策略变更即触发重跑并 `compare` 版本 diff。
 
-## 5. 工程可靠性与安全机制
+## 7. 工程可靠性与安全机制
 
 | 机制 | 一句话 |
 |---|---|
@@ -116,21 +193,51 @@
 | 凭证边界 | 店铺 ID/token 全走 `.env`；代码占位符 + `require_shop` fail-fast；历史泄露披露与处置见 `docs/security.md` |
 | 离线 CI | GitHub Actions `scripts/ci_check.sh`：456 项测试 + 定价自洽 + 接口契约漂移自检 + **故障知识库对账 + 恢复链评测门禁**（不需要网络/token） |
 
-## 6. 测试与评估
+## 8. 测试与评估
 
 四类指标分开、不能互替（口径详见 [`docs/evaluation.md`](docs/evaluation.md)）：
 
 | 类型 | 载体 | 结果（2026-11-30 实测） |
 |---|---|---|
-| Unit + Integration | `python3 tests/run.py`（Mock HTTP，不触真实店铺） | 456 项，通过 455 / 跳过 1 / 失败 0 |
+| Unit + Integration | `python3 tests/run.py`（Mock HTTP，不触真实店铺） | <!--v:n/tests-->470<!--/v--> 项，通过 455 / 跳过 1 / 失败 0 |
 | Agent 评估（失败归因） | `failure_router.py backtest` | 黄金集 23/23 命中；LLM Tier2 诊断准确率未量化（如实标注） |
 | **恢复链评测（Golden 50）** | `python3 evaluation/runner.py run --split all` | 8 指标：分类/根因/方案/自动恢复/安全弃权/端到端 = 100%，无依据修改 0，平均恢复 ~11ms（Mock 口径）；报告在 `evaluation/reports/`，test 首轮发现的知识缺陷修复轨迹保留 |
-| 真实业务 | 本地快照统计（`generate_evaluation_report.py`） | 发布日志按 itemId 去重：success 149 / fail 5 / processing 10（口径=ERP 受理，≠平台在售）；平台侧 ACTIVATE 27 |
+| 真实业务 | `metrics.py report`（本地日志 + 在售快照） | 首次成功率 <!--v:L0/首次发布成功率-->92.5%（86/93）<!--/v-->、在售率 <!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->（口径见 §2，非 ERP 受理口径） |
 | 故障场景 | `tests/test_fault_recovery.py` | 10 类：采集中断续跑、认领超时回查、发布超时但已发、429/5xx、703、校验失败、重复执行、并发锁、CP 接管恢复 |
+| 文档一致性 | `scripts/doc_consistency.py check` | <!--v:n/tests-->470<!--/v--> 项里的最后 1 项；另由 CI 单独跑，见 §8.1 |
 
 自动报告：`python3 scripts/generate_evaluation_report.py --out docs/evaluation_generated.md`。
 
-## 7. 环境与使用
+### 8.1 数字不靠人记，靠脚本对账
+
+「指标变了、文档没变」是这类项目最隐蔽的失败：本项目自己就踩过——README 写着 27 款在售，快照已经是 162 款；脚本从 48 涨到 <!--v:n/scripts-->78<!--/v-->，文档还写 48。这类漂移不能靠「下次记得改」，也不能靠模型每次重读数字再改写（不可复现、不可校验）。 <!--allow:claims-->
+
+做法是**把文档里的数字变成绑定点**，值由指标脚本现算：
+
+```markdown
+| 首次发布成功率 | <!--v:L0/首次发布成功率-->92.5%（86/93）<!--/v--> |
+```
+
+| 命令 | 作用 |
+|---|---|
+| `python3 scripts/doc_consistency.py list` | 列出全部可用 key 与当前规范值（写新绑定点时查这个） |
+| `python3 scripts/doc_consistency.py write` | 用现算值回写所有绑定点 —— 一条命令同步，不需要任何人读数字 |
+| `python3 scripts/doc_consistency.py check` | 逐个比对，不一致 / key 不存在 / 必填绑定点被删 → 退出码 1（CI 红线） |
+| `python3 scripts/doc_consistency.py audit` | 扫描 `config/doc_claims.yaml` 里的过期表述黑名单，命中即 FAIL |
+| `python3 scripts/doc_consistency.py snapshot` | 把现算值固化成事实快照 `erp_data/metrics_snapshot.json`（入库，供无原始数据的 CI 用） |
+
+四条防线：
+
+1. **单向来源**：值只有一个来源（`config/metrics.yaml` + 本地数据），文档不参与计算；
+2. **必填绑定点**：`required.*` 声明哪些 key 必须存在，删 marker 逃避校验会直接红；
+3. **过期表述黑名单**：`forbidden.*` 把「27 款」「48 个脚本」「135 秒」这类已被推翻的口径钉死，防止改完之后又被复制回来； <!--allow:claims-->
+4. **INSUFFICIENT_DATA 也绑定**：没有数据时文档必须写 `INSUFFICIENT_DATA`，不允许拿 0 或旧值顶替——这样「缺数据」永远可见，不会悄悄变成漂亮数字。
+
+**CI 里怎么有数可用**：`erp_data` 原始数据按 `.gitignore` 不入库（只留白名单），所以干净 checkout 后指标全是 `INSUFFICIENT_DATA`。为此引入**事实快照** `erp_data/metrics_snapshot.json`（入库）：本地有原始数据时现算，无数据时回退快照并在输出里明示来源（`ℹ 本地无原始数据 → 使用事实快照 ...`）。数据更新后跑一次 `snapshot` 重新固化——快照**拒绝在无实测数据时生成**，不用空数据冒充实测。
+
+CI 串联：`scripts/ci_check.sh` 第 6 步跑 `check`，`.github/workflows/ci.yml` 在 push/PR 触发，离线、不需要 token。
+
+## 9. 环境与使用
 
 前置：Python 3.8+（核心全标准库；`erp_token_grab` 可选依赖 cramjam）、本人已授权的同款跨境 ERP 账号 + TikTok Shop 跨境店。
 
@@ -176,22 +283,36 @@ python3 scripts/recovery_planner.py plan --diagnosis d.json --snapshot s.json  #
 python3 scripts/recovery_executor.py plan.json s.json --authorize-level 2      # 白名单修复
 python3 evaluation/runner.py run --split all                 # 50 案例 × 8 指标评测
 python3 scripts/business_analysis.py report --out -          # 经营数据评估（只读）
+
+# ── 指标与文档一致性（改完 README/指标后各跑一次）──
+python3 scripts/metrics.py report --out erp_data/_run/metrics_report.md   # 重算指标
+python3 scripts/doc_consistency.py write    # 回写 README/docs 里的绑定点
+python3 scripts/doc_consistency.py snapshot # 固化事实快照（给 CI 用）
+python3 scripts/doc_consistency.py check    # 校验（CI 同款，退出码 1 = 不一致）
 ```
 
-## 8. 已知限制与合规说明
+## 10. 已知限制与合规说明
 
-- **依赖未公开内部 ERP 接口**：无契约无版本，字段随时可变；`health_check` 只能发现漂移不能预防。接口异常的第一处置是读错误原文，不是重试。
-- **不做规模化承诺**：写操作必须人工点名清单；登录/货代/低置信判定永远人工。
-- **图片判定依赖模型目视**：文本扫描只能兜底 HTML 节点，图内中文艺术字/印章字必须多模态判定；AI 生成小语种文字的幻觉字风险以逐张验收条款约束。
-- **成交数据仍在冷启动期**：入池率是当前主 KPI，出单为结果指标，样本不足以支撑转化结论。
-- **历史 git 记录含店铺标识**（sellerId/店铺名，非可登录凭证）：工作区与代码已占位化，历史改写需所有者决策，见 `docs/security.md` §1。
-- **合规**：仅用于操作者拥有或已获书面授权的 ERP 账号与店铺；不含且拒绝任何绕过平台风控的手段（验证码识别/指纹伪装/代理池）；面向未公开接口的自动化存在违反服务条款风险，使用前自行确认平台条款。公开平台域名与类目 ID 保留原值以便核查。
+分两类：**能力缺口**（做不了/没做）与**验证缺口**（做了但没测出数）。两者都不进结果表充数。
 
-## 9. 目录结构
+| # | 缺口 | 性质 | 现状 | 下一步 |
+|---|---|---|---|---|
+| 1 | **批量路径绕过人工检查点**：`batch_listing` driver 直发，不走 CP1/CP2，所以 HIR 的「人工介入次数/品」是 0，不是「全自动」 | 能力缺口 | `publish_one` 单链路有 CP，批量路径没有 | 给 driver 加批次级人工确认 + 记 `human_approve`，HIR 才有样本 |
+| 2 | **工具成本无账本**：`cost.jsonl` 为空，单价表已建但没记过一笔 | 验证缺口 | L3 两项 INSUFFICIENT_DATA | 下一批跑 `metrics.py cost record` |
+| 3 | **人工基线未自测**：提效倍数（vs 人工）无实测分母，只有行业区间 | 验证缺口 | L1 该项 INSUFFICIENT_DATA | `metrics.py baseline guide`，做 3 品记秒表 |
+| 4 | **成交为 0**：在售 162 款但零出单，入池/转化样本不足以支撑结论 | 结果缺口 | 已如实标 | 回流通道已建（`backflow_import.py`），按 T+7/T+20 采 |
+| 5 | **依赖未公开内部 ERP 接口**：无契约无版本，字段随时可变；`health_check` 只能发现漂移不能预防 | 结构风险 | 接口异常第一处置是读错误原文，不是重试 | 评估官方 Open API 申请门槛 |
+| 6 | **图片判定依赖模型目视**：文本扫描只能兜底 HTML 节点，图内中文艺术字/印章字必须多模态判定；AI 生成小语种文字的幻觉字风险以逐张验收条款约束 | 能力边界 | 已用「判定表必须覆盖全部当前图」硬闸约束 | — |
+| 7 | **历史 git 记录含店铺标识**（sellerId/店铺名，非可登录凭证） | 卫生问题 | 工作区与代码已占位化，历史改写需所有者决策 | 见 `docs/security.md` §1 |
+| 8 | **不做规模化无人值守承诺**：写操作必须人工点名清单；登录/货代/低置信判定永远人工 | 设计选择 | — | — |
+
+**合规**：仅用于操作者拥有或已获书面授权的 ERP 账号与店铺；不含且拒绝任何绕过平台风控的手段（验证码识别/指纹伪装/代理池）；面向未公开接口的自动化存在违反服务条款风险，使用前自行确认平台条款。公开平台域名与类目 ID 保留原值以便核查。
+
+## 11. 目录结构
 
 ```
 ├── SKILL.md                 # Agent 执行规程（动作分层 + Step 0–7 + 人工授权点）——运行契约
-├── README.md
+├── README.md                # 本文；指标数字全部是绑定标记（注释包裹），由 §8.1 的脚本对账
 ├── docs/
 │   ├── architecture.md          # Mermaid：总体架构 / 发布流程 / 异常恢复 + 模块职责
 │   ├── enterprise-upgrade-audit.md # P0 代码审计（逐模块 证据/缺口/方案）
@@ -202,15 +323,28 @@ python3 scripts/business_analysis.py report --out -          # 经营数据评�
 │   ├── evaluation_generated.md  # 自动生成的真实数据报告
 │   └── security.md              # 凭证边界 / 脱敏 / 写保护 / 泄露披露
 ├── config/                  # 阈值全外置：selection/pricing/image_gate/failure_rules(15)/recovery_policy…
-├── scripts/                 # 业务规则层 + Provider 适配层 + 编排 + 恢复链(recovery_*/failure_knowledge/llm_client/jsonschema_lite)
+│   ├── metrics.yaml             # 指标口径单一来源（L0-L3/HIR + 行业基线区间 + 单价表）
+│   └── doc_claims.yaml          # 文档表述守卫：过期口径黑名单 + 必填绑定点
+├── scripts/                 # 业务规则层 + Provider 适配层 + 编排 + 恢复链
+│   ├── metrics.py               # L0-L3 + HIR 指标计算与报告（每项带分母）
+│   └── doc_consistency.py       # 文档↔指标单向绑定：check / write / list / audit
 ├── references/failure_knowledge/  # 结构化故障知识库（33 条 JSONL + README 纪律）
 ├── evaluation/              # dataset(50×三切分) / runner(8 指标) / mock_erp / reports
-├── tests/                   # 离线回归 run.py：unit/integration/故障场景/恢复合同/评测/安全卫生
+├── tests/                   # 离线回归 run.py：unit/integration/故障场景/恢复合同/评测/安全卫生/文档一致性
 ├── references/              # 选品方法论(9章)/接口踩坑(14章)/批次复盘/成果矩阵/接口契约
 └── samples/ · .github/workflows/ci.yml
 ```
 
-## 10. 更新记录
+## 12. 更新记录
+
+**2026-11-30（作品化重排 + 文档一致性机制）**
+- README 重排：首屏改为一句话定位 + 结果行 + 30 秒复现；L0–L3 指标从变更日志提到 §2 结果表；新增 §3 价值换算（行业区间对比）与 §10 缺口表（能力缺口 / 验证缺口分开列）。
+- **修口径冲突**：在售「27 款」→ <!--v:L0/端到端在售率-->99.4%（162/163）<!--/v-->（27 是 `publish_one` 单链路旧批次快照，已被 `verify_batch.py --all` 全量快照取代）；脚本「48 个」→ <!--v:n/scripts-->78<!--/v-->。 <!--allow:claims-->
+- **撤「40 小时纯体力活」孤证**：全仓库仅 README 一处、无推导，改为行业公开区间 <!--v:b/industry_lo-->15<!--/v-->–<!--v:b/industry_hi-->20<!--/v--> min/品（四家来源 + 可信级别写进 `config/metrics.yaml → baseline.*`，含被判为不可核而剔除的「135 秒」）。 <!--allow:claims-->
+- **新增文档一致性机制**：`scripts/doc_consistency.py`（check/write/list/audit）+ `config/doc_claims.yaml`（过期口径黑名单 + 必填绑定点），README/docs 的关键数字改为 `<!--v:key-->` 绑定点，值由 `metrics.py` 现算；接入 `ci_check.sh` 与 `tests/`。目的：口径漂移由脚本拦住，不靠人记、不靠模型每次重读。
+- **新增 HIR 层指标**（人工介入次数/品、人工在环分钟/品）：`publish_one` 在 CP1/CP2 记录 `hold_at` 并在 approve 时写入 `wait_minutes`；`metrics.py hir()` 从 trace 汇总。当前批量路径绕过 CP → 指标如实为空，缺口已进 §10。
+- `tests/run.py` 落 `erp_data/_run/test_count.json`（测试数缓存），供文档绑定读取，避免 badge 与实跑数脱钩。
+- `metrics.py` 两处健壮性修：`M()` 接受 `num=None`（原会 `float(None)` 崩）；`fmt_metric()` 对无分子的指标不再打印 `None/29`。
 
 **2026-11-30（企业级 AI 故障自愈与评测改造）**
 - 新增 Intelligent Failure Recovery 三层：`references/failure_knowledge/`（33 条结构化知识库，四大故障分类 + 来源时效 + 权限等级）、`scripts/failure_knowledge.py`（三级检索/版本/stale/对账）、`recovery_diagnose.py`（诊断管线，LLM 兜底默认关闭且降级=转人工）、`recovery_tools.py`（7 个白名单确定性修复操作）、`recovery_planner.py` / `recovery_executor.py`（职责分离 + LEVEL 0-3 授权 + 幂等账本 + 超时先回查）、`llm_client.py`（OpenAI 兼容/超时重试/输出必经 schema/prompt 不落盘）、`jsonschema_lite.py`。

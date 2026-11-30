@@ -47,6 +47,8 @@ erp_data/*
 !erp_data/desc_templates/
 # 效能指标的两本人工台账（2026-11-30）：不可由脚本重算 → 入库，否则提效倍数不可复现
 !erp_data/baseline.csv
+# 事实快照：文档绑定值的基线（erp_data 原始数据不入库，CI 靠它校验文档）
+!erp_data/metrics_snapshot.json
 !erp_data/rework.csv
 
 

@@ -44,8 +44,10 @@
 | Agent 任务完成率 | 成功完成任务/总任务 | — | 暂无数据（无 harness） |
 | 异常诊断准确率 | 正确诊断/已标注异常 | 黄金集 23 条 | 规则层 23/23；LLM Tier2 未量化 |
 | 自动恢复成功率 | 自动恢复成功/可自动恢复异常 | `failure_router apply --execute` | 待采集（样本不足） |
-| 人工接管率 | 接管次数/总任务 | trace `human_approve`/`status:hold` | 待采集（2026-11-27 起有数据） |
-| 平均执行耗时 | 有效任务耗时均值 | `timing_report.py` 按批 | 按批统计存在，无全局口径 |
+| 人工接管率 | `human_approve` 事件数 / 有轨迹任务数 | trace `human_approve`，`meta.wait_minutes` 由 CP hold→approve 时间差写入 | **管道就绪、样本为 0**（2026-11-30 补 `wait_minutes` 与 `metrics.py hir()`；批量 driver 路径绕过 CP，故当前值 0，不代表全自动） |
+| 人工在环分钟/品 | Σ `wait_minutes` / 任务数 | 同上 | 待采集（需先跑一批走过 CP 的单链路任务） |
+| 平均执行耗时 | 有效批次墙钟 / 品数中位数 | `metrics.py` L1 层 | 有数据（见 README §2） |
+| 工具成本/品 | Σ 单价×调用数 / 品数 | `erp_data/_run/cost.jsonl` | 无账本（单价表已建，`metrics.py cost record` 入口就绪） |
 
 平台侧在售的唯一口径是 `productStatus == ACTIVATE`（`site_goods.py status`）；`success:true` 只代表进入发布队列。任何报告不得用受理数代替在售数。
 
