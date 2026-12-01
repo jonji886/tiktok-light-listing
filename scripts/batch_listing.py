@@ -378,13 +378,30 @@ def cmd_main():
             run(["scripts/image_review.py", "--review", rev], quiet=True)
             descf = "%s/desc_%s.txt" % (run_dir, oid)
             dtxt = open(descf, encoding="utf-8").read() if os.path.exists(descf) else ""
-            run(["scripts/image_gate.py", "apply", "--detail", df, "--review", rev,
-                 "--desc-text", dtxt, "--save"], quiet=True)
-            rc2, out2 = run(["scripts/image_gate.py", "verify", "--detail",
-                             "erp_data/image_gate/%s/cleaned_detail.json" % e["ttl"],
+            clean = "erp_data/image_gate/%s/cleaned_detail.json" % e["ttl"]
+            apply_cmd = ["scripts/image_gate.py", "apply", "--detail", df, "--review", rev,
+                         "--desc-text", dtxt, "--save"]
+            rc_a, out_a = run(apply_cmd, quiet=True)
+            warns = []
+            # P2（2026-12-01 修）：此前所有子进程 quiet=True 吞掉 apply 报错，
+            # 只有 verify 撞空 cleaned_detail.json 才暴露「静默失败」。
+            # 实测根因：SKU 图含中文 → image_review 留 pending →
+            # apply 默认 --assume-pending abort 拒执行（非 OCR 超时、非并发竞争）。
+            if rc_a != 0 or not os.path.exists(clean):
+                warns.append("[gate] %s apply 首轮失败(rc=%d): %s" %
+                             (oid, rc_a, out_a[-180:].replace("\n", " ")))
+                if "未判定" in out_a or "pending" in out_a:
+                    rc_a, out_a = run(apply_cmd + ["--assume-pending", "drop"], quiet=True)
+                    warns.append("已用 --assume-pending drop 重试（保守删未判定图，"
+                                 "缺图由 apply 内部干净主图补位闸校验）")
+            if not os.path.exists(clean):
+                return oid, False, " / ".join(warns + ["[gate] %s ✗ cleaned_detail.json 未生成"
+                                                       "（不进 verify，避免撞空文件）" % oid])
+            rc2, out2 = run(["scripts/image_gate.py", "verify", "--detail", clean,
                              "--review", rev], quiet=True)
-            return oid, rc2 == 0, ("[gate] %s %s" % (oid, "✓ verify PASS" if rc2 == 0
-                                     else "✗ verify FAIL: " + out2[-120:]))
+            return oid, rc2 == 0, " / ".join(warns + [
+                "[gate] %s %s" % (oid, "✓ verify PASS" if rc2 == 0
+                                  else "✗ verify FAIL: " + out2[-120:])])
 
         from concurrent.futures import ThreadPoolExecutor
 
@@ -463,40 +480,90 @@ def cmd_main():
             rc, out = run(["scripts/wait_for.py", "publish",
                            "--match", ",".join(ok_edit), "--timeout", "600"], quiet=True)
             print("[publish] wait_for rc=%d" % rc)
+
+            # P1（2026-12-01 修）：发布状态必须用 wait_for 的 ERP 分发日志 status。
+            # erp_client.py logs 导出的 CSV 是滞后链路——实测 wait_for 已 success 时
+            # CSV 仍显示 processing，据此判 fail 造成 3 批全误报。CSV 现在只取失败原因。
+            try:
+                import wait_for as wf
+                done_map, pending_pub, tiktok_ids = wf.check_publish(list(ok_edit))
+            except Exception as ex:
+                done_map, pending_pub, tiktok_ids = {}, list(ok_edit), {}
+                result["notes"].append("权威发布状态查询失败: %s" % ex)
+            print("[publish] 权威状态 success=%d pending=%d" %
+                  (sum(1 for s in done_map.values() if s == "success"), len(pending_pub)))
+
             run(["scripts/erp_client.py", "logs", "--months", "1",
                  "--out", "%s/logs" % run_dir], quiet=True)
-            # logs 终态
             lg = sorted(glob.glob("%s/logs/tiktok_logs*.csv" % run_dir) +
                         glob.glob("erp_data/tiktok_logs.csv"),
                         key=os.path.getmtime)
+            latest = {}
             if lg:
-                latest = {}
                 for r in csv.DictReader(open(lg[-1], encoding="utf-8-sig")):
                     if r.get("货源ID") in ok_edit:
                         k = r["货源ID"]
                         if k not in latest or r.get("发布时间", "") > latest[k].get("发布时间", ""):
                             latest[k] = r
-                for oid in ok_edit:
-                    st = (latest.get(oid) or {}).get("状态")
-                    if st == "success":
+
+            for oid in ok_edit:
+                st_auth = done_map.get(oid)
+                if st_auth == "success":
+                    result["published"].append(oid)
+                # st_auth == 'fail' 不在这是非终判：在售命中仍可翻案（防接口状态抖动）
+                elif st_auth != "fail" and (latest.get(oid) or {}).get("状态") in ("fail", "失败"):
+                    pass  # 等二次核验，不提前判死
+
+            def _onsale_blob():
+                """一次 list → blob 按 outerId 匹配（5s，替代逐品 status ~2.5min）。"""
+                rc_l, _ = run(["scripts/site_goods.py", "list", "--platform", "tiktok",
+                               "--page-size", "100", "--limit", "500",
+                               "--out", "%s/onsale_check.json" % run_dir], quiet=True)
+                try:
+                    b = json.load(open("%s/onsale_check.json" % run_dir, encoding="utf-8"))
+                    return json.dumps(b, ensure_ascii=False), rc_l
+                except Exception as ex:
+                    result["notes"].append("在售列表验证失败: %s（list rc=%d）" % (ex, rc_l))
+                    return "", rc_l
+
+            blob, _ = _onsale_blob()
+            for oid in ok_edit:
+                if oid in blob:
+                    if oid not in result["published"]:
                         result["published"].append(oid)
-                    else:
-                        result["fail"].append({"offer": oid, "log": st or "无记录",
-                                               "reason": ((latest.get(oid) or {}).get("失败原因") or "")[:80]})
-            # 在售验证：一次 list → blob 按 outerId 匹配（5s，替代逐品 status ~2.5min）
-            rc_l, _ = run(["scripts/site_goods.py", "list", "--platform", "tiktok",
-                           "--page-size", "100", "--limit", "500",
-                           "--out", "%s/onsale_check.json" % run_dir], quiet=True)
-            try:
-                blob = json.load(open("%s/onsale_check.json" % run_dir, encoding="utf-8"))
-                blob = json.dumps(blob, ensure_ascii=False)
-                for oid in result["published"]:
-                    if oid in blob:
-                        result["on_sale"].append(oid)
-                    else:
-                        result["notes"].append("%s 已发布但不在售列表（可能审核中，T+1 复看）" % oid)
-            except Exception as ex:
-                result["notes"].append("在售列表验证失败: %s（list rc=%d）" % (ex, rc_l))
+                        result["notes"].append("%s 分发日志非 success 但平台已在售，以在售为准" % oid)
+                    result["on_sale"].append(oid)
+
+            # 二次核验：分发日志仍 pending 且平台列表未同步的，等 30s 重查一次。
+            # 只读复核，绝不重发 ttl-publish（重复发布风险）。
+            still = [o for o in ok_edit if o not in result["published"]]
+            if still:
+                print("[publish] 二次核验 %d 品（30s 后重查，不重发）" % len(still))
+                time.sleep(30)
+                try:
+                    d2, _, _ = wf.check_publish(still)
+                except Exception:
+                    d2 = {}
+                b2, _ = _onsale_blob()
+                for oid in still:
+                    if oid in b2 or d2.get(oid) == "success":
+                        result["published"].append(oid)
+                        if oid in b2:
+                            result["on_sale"].append(oid)
+                        result["notes"].append("%s 二次核验通过（在售=%s 分发=%s）" %
+                                               (oid, oid in b2, d2.get(oid, "无")))
+
+            # 终局：仍未发布的才算 fail，带上权威状态与 CSV 失败原因
+            for oid in ok_edit:
+                if oid not in result["published"]:
+                    result["fail"].append({
+                        "offer": oid,
+                        "log": done_map.get(oid) or (latest.get(oid) or {}).get("状态") or "无记录",
+                        "reason": ((latest.get(oid) or {}).get("失败原因") or "")[:80],
+                    })
+            for oid in result["published"]:
+                if oid not in result["on_sale"]:
+                    result["notes"].append("%s 已发布但不在售列表（可能审核中，T+1 复看）" % oid)
             run(["scripts/backflow.py", "sync"], quiet=True)
             timing.mark("verify4.done")
             print("[driver] 发布=%d 在售=%d fail=%d" % (len(result["published"]),

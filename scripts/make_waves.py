@@ -27,8 +27,72 @@ import json
 import os
 import re
 import sys
+import tempfile
+from pathlib import Path
 
 REDLINE_KW = ["刀", "剪", "玻璃", "液体", "电池", "磁吸"]  # levelName 命中即剔（利器/禁运向）
+
+
+def prefilter_images(by_kw, keep_dirty=False):
+    """认领前主图 OCR 预判（P1，2026-12-01）。
+
+    背景：第一批 10 品预检 7 品死于 C⑦ 图脏，白跑 B0 认领（占预检 55%）。
+    图脏在预检才暴露太晚，提到 make_waves 出池前过滤。
+
+    引擎用 img_grade 的 macOS 本地 Vision OCR（零成本），**不用 image_fix.probe**：
+    实测 Aidge 账号欠费（Service suspended due to overdue payment），全线失败。
+
+    局限（不掩饰）：本地 OCR 只能查文字，查不了非文字水印（noobj_wm），
+    故 tidy 判定仅基于 CJK 文字；下载/OCR 失败标 error 并保留，不误杀。
+    """
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import img_grade as G
+    items = [(kw, r) for kw, rs in by_kw.items() for r in rs]
+    if not items:
+        return {"clean": 0, "dirty": 0, "error": 0}
+    tmp = Path(tempfile.mkdtemp(prefix="make_waves_ocr_"))
+    paths = {}
+    for i, (_, r) in enumerate(items):
+        p = tmp / ("%03d.jpg" % i)
+        try:
+            if G.dl(r.get("image_url") or "", p):
+                paths[i] = str(p)
+        except Exception:
+            pass
+    ocr_map = {}
+    if paths:
+        try:
+            ocr_map = G.ocr_batch(list(paths.values()))
+        except Exception as ex:
+            print("[prefilter] 批量 OCR 异常(%s) → 逐张回退" % str(ex)[:60])
+            for i, p in paths.items():
+                try:
+                    ocr_map[p] = G.ocr(Path(p))
+                except Exception:
+                    pass
+    stats = {"clean": 0, "dirty": 0, "error": 0}
+    for i, (_, r) in enumerate(items):
+        p = paths.get(i)
+        od = ocr_map.get(p) if p else None
+        if od is None:
+            r["image_probe"], r["seen_text"] = "error", ""
+            stats["error"] += 1
+            continue
+        texts = [x["text"] for x in (od.get("items") or [])
+                 if x.get("conf", 0) >= 0.25]
+        cjk = [t for t in texts if G.CJK.search(t)]
+        r["seen_text"] = " / ".join(cjk)[:200]
+        r["image_probe"] = "dirty" if cjk else "clean"
+        stats[r["image_probe"]] += 1
+    if not keep_dirty:
+        for kw in list(by_kw):
+            by_kw[kw] = [r for r in by_kw[kw] if r.get("image_probe") != "dirty"]
+            if not by_kw[kw]:
+                del by_kw[kw]
+    print("[prefilter] 主图本地OCR: 干净%d 图脏剔除%d 探针失败保留%d%s" %
+          (stats["clean"], stats["dirty"], stats["error"],
+           "（--keep-dirty 已保留脏品）" if keep_dirty else ""))
+    return stats
 
 
 def load_used():
@@ -181,6 +245,10 @@ def main():
     ap.add_argument("--allow-dead", action="store_true",
                     help="放行黑名单品类（默认历史 sent≥%d 且过闸率<%d 的品类拒收）"
                          % (SENT_MIN, RATE_MAX))
+    ap.add_argument("--prefilter-images", action="store_true",
+                    help="认领前用本地 Vision OCR 预判主图中文营销字，图脏品不进波（零成本）")
+    ap.add_argument("--keep-dirty", action="store_true",
+                    help="配合 --prefilter-images：保留图脏品并标注，不剔除（用于对照）")
     a = ap.parse_args()
     files = [(f, "thin") for f in a.ins] + [(f, "raw") for f in a.raw]
     if not files:
@@ -233,6 +301,8 @@ def main():
     if dead:
         print("[make_waves] ⚠ 黑名单拒收品类: %s（历史 sent/率：%s；--allow-dead 放行）"
               % (",".join(dead), {k: "%d/%.0f%%" % (sents.get(k, 0), r * 100) for k, r in dead.items()}))
+    if a.prefilter_images:
+        stats["image_dirty"] = prefilter_images(by_kw, keep_dirty=a.keep_dirty)["dirty"]
     if not by_kw:
         print("[make_waves] ✗ 过滤后为空 %s" % stats)
         return 2
@@ -245,6 +315,8 @@ def main():
         order = sorted(by_kw, key=lambda k: -(rates.get(k, 0.5)))
     cols = ["offer_id", "consign_price", "image_url", "title", "kw",
             "ship_city", "qty_begin", "price_low"]
+    if a.prefilter_images:
+        cols += ["image_probe", "seen_text"]
     os.makedirs(a.run_dir, exist_ok=True)
     waves = []
     for kw in order:
@@ -260,10 +332,10 @@ def main():
             w.writerows(rows)
         paths.append(path)
         print("  波%02d [%s] %d 品 → %s" % (n, kw, len(rows), path))
-    print("[make_waves] 输入%d → 剔(重复%d/MOQ%d/价格%d/红线%d/黑名单%d/无图%d) → 出%d品 %d波 | 波序=%s"
+    print("[make_waves] 输入%d → 剔(重复%d/MOQ%d/价格%d/红线%d/黑名单%d/无图%d/图脏%d) → 出%d品 %d波 | 波序=%s"
           % (stats["in"], stats["dup"], stats["moq"], stats["price"],
              stats["redline"], stats["dead"], stats["nofield"],
-             stats["out"], len(waves), ",".join(k for k, _ in waves)))
+             stats.get("image_dirty", 0), stats["out"], len(waves), ",".join(k for k, _ in waves)))
     print("[make_waves] driver 命令：--waves %s" % ",".join(paths))
     return 0
 

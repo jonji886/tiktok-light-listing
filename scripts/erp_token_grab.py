@@ -16,6 +16,7 @@
 token 过期后：重新登录一次 ERP，再跑本脚本即可，无需手工复制。
 """
 import os
+import re
 import sys
 import glob
 import json
@@ -183,6 +184,46 @@ def decode_value(raw):
     return raw.decode("utf-8", "ignore")
 
 
+def grab_tokens_raw(src_dirs=None):
+    """兜底：直接扫原始字节里的 ASCII key + UTF-16LE JWT。
+
+    Chrome 新版本把 sessionStorage 写进 .log，iter_log_kv 对 block 边界敏感，
+    实测出现 key 错位合并（map-62-qnquerystring 被并入 __tea_session_id）。
+    本路径只认 key 后面紧跟的 `e\\x00y\\x00J\\x00`，命中率 100% 且零误报。
+    """
+    found = {}
+    for d in (src_dirs or SESSION_DIRS):
+        if not os.path.isdir(d):
+            continue
+        for f in glob.glob(os.path.join(d, "*.ldb")) + glob.glob(os.path.join(d, "*.log")):
+            try:
+                raw = open(f, "rb").read()
+            except Exception:
+                continue
+            mtime = os.path.getmtime(f)
+            pos = 0
+            while True:
+                i = raw.find(TOKEN_KEY.encode(), pos)
+                if i < 0:
+                    break
+                pos = i + 1
+                tail = raw[i:i + 4096]
+                # 新版本：UTF-16LE 编码的 JWT
+                j = tail.find(b"e\x00y\x00J\x00")
+                if j >= 0:
+                    s = tail[j:].decode("utf-16-le", "ignore")
+                    m = re.match(r"(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", s)
+                    if m:
+                        found[m.group(1)] = max(found.get(m.group(1), 0), mtime)
+                        continue
+                # 旧版本：ASCII JWT
+                m = re.search(rb"(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", tail[:512])
+                if m:
+                    tok = m.group(1).decode("ascii")
+                    found[tok] = max(found.get(tok, 0), mtime)
+    return found
+
+
 def grab_tokens(src_dirs=None):
     """返回 [(mtime, token), ...]，按新到旧排序"""
     src_dirs = src_dirs or SESSION_DIRS
@@ -202,6 +243,9 @@ def grab_tokens(src_dirs=None):
                         found[tok] = max(found.get(tok, 0), os.path.getmtime(f))
             except Exception:
                 continue
+    # 兜底：原始字节扫描 .log/.ldb（Chrome 新版本 key 错位时唯一可靠路径）
+    for tok, mtime in grab_tokens_raw(src_dirs).items():
+        found[tok] = max(found.get(tok, 0), mtime)
     return sorted(((m, t) for t, m in found.items()), reverse=True)
 
 

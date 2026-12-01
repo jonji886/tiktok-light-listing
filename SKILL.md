@@ -215,6 +215,11 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
   - **P0-2 make_waves 吃原始回包**：`--raw <linkfox_mcp_json...>` 直接解析 proxy_call 原始回包（imageSearch/dld 两形态，路径探测 data.products|list|items），免手搓 TSV。注意 imageSearch 无 levelName → 红线过滤退到 title 命中。MCP 回包流程改为：调完原样存盘 → `make_waves --raw` 一步出波。
   - **P0-3 品类黑名单（含守卫）**：make_waves 读 word_pool_feedback.csv，累计 sent≥15 且过闸率<10% 的品类默认拒收（--allow-dead 放行）。**表可信守卫**：全表非'?'行 passed 恒 0 时黑名单整体停用（历史数据 kw 回填缺口，否则误杀 apron）。配套修复：driver 旧版把过闸全记在 kw='?'（sent 有、passed 无）——已在 Phase 1 从波文件回填 entry['kw']，**my10e 起 feedback 表的 kw 列才可信**。
   - **P1 edit→gate 直通流水（同批改码，待验证）**：Phase 2/3 两 barrier 合并为 per-item edit→gate（全局仍 --jobs 3），timing 模块改名 driver.edit/driver.image_gate 按品记录 + 顶层 driver.edit_chain。
+- **2026-12-01 MY 批三项落地（已改码+回放验证）**：
+  - **auto-publish 误判修复**：`batch_listing.py` Phase 5 改用 `wait_for.check_publish()` 的 ERP 分发日志 status 作权威源；`erp_client.py logs` 导出 CSV 状态滞后（实测分发已 success 时 CSV 仍 processing），只取失败原因不判状态。在售核验改对所有 ok_edit 做（不只 published），未命中再等 30s 只读复核一次，**绝不重发 ttl-publish**。回放 pub7 批：旧版 0 发布/7 fail，新版 7 发布/7 在售（两个独立接口交叉验证）。
+  - **图脏前置预判**：`make_waves.py --prefilter-images` 在出池前用 `img_grade` 本地 macOS Vision OCR 查主图 CJK 营销字，脏品不进 B0 认领，CSV 增 `image_probe`/`seen_text` 证据列；下载/OCR 失败标 error 保留不误杀。**不用 `image_fix.probe`**——Aidge 账号欠费（Service suspended due to overdue payment），全线失败。局限：本地 OCR 查不了非文字水印。
+  - **深页默认化**：`opportunity_to_sourcing.py` 图搜/词搜起始页 1→3，`linkfox_sourcing.py` 备忘同步。依据本轮浅页 10 品 2 可发(20%) vs page3/4 26 品 9 可发(35%)，1.75×。
+  - **image_gate pending 静默失败根因与修复**：`gate_one` 所有子进程 `quiet=True` 吞掉 apply 报错。实测两品失败是 SKU 图含中文（肩带加宽/口袋可擦手）被 `image_review` 判 `auto_verdict=review` 留 pending，`image_gate apply` 默认 `--assume-pending abort` 拒绝执行 → 无 cleaned_detail.json → verify 撞空文件。非 OCR 超时、非并发竞争。修复=`gate_one` 捕获 apply rc/输出，遇 pending 显式 `--assume-pending drop` 重试（保守删未判定图），仍无 cleaned_detail.json 则带 apply 原文直接返回，不再静默撞空文件。回放验证：SKU 图 4 张由干净主图补位，硬闸通过、verify PASS。
 - 别再尝试：品内并发 OCR（瓶颈是 swift 冷启动，更慢）；标题 B2B 词硬杀整册脏图（无区分度）；用宽高比/文件大小预测干净率（两组区间重叠）。
 - 改动脚本时保留既有埋点：`precheck.py` 的 A/B/C 段、`publish_one.py` 的 `pipeline.<stage>` 与 `sub.*`、`prefilter.py` / `auto_assemble.py` 整脚本一条。
 

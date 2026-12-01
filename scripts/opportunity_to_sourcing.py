@@ -98,6 +98,13 @@ def slug(s, limit=40):
 
 
 # ────────────────────────── LinkFox：任务清单 / 读落盘 ──────────────────────────
+# 深页默认化（2026-12-01 实测）：本轮 MY 批浅页 10 品仅 2 可发(20%)，
+# page3/4 深页 26 品 9 可发(35%)，1.75×。浅页同款已被历史铺货消耗，
+# 扩池默认翻深页；浅页只作补充（--page 可覆盖）。
+IMG_SEARCH_PAGE = 3
+KW_SEARCH_PAGE = 3
+
+
 def build_tasks(rows_decided):
     """rows_decided: [(row, verdict)]，返回 linkfox 取数任务清单（不含任何网络调用）。"""
     tasks = []
@@ -112,13 +119,13 @@ def build_tasks(rows_decided):
         if img:
             tasks.append({"task_id": "image_" + slug(os.path.basename(img.split("?")[0])),
                           "mode": "image", "toolName": IMG_ROUTE,
-                          "arguments": {"imageUrl": img, "page": 1, "pageSize": 20},
+                          "arguments": {"imageUrl": img, "page": IMG_SEARCH_PAGE, "pageSize": 20},
                           "save_to": os.path.join(LINKFOX_MCP_DIR, "image_%s.json" % slug(os.path.basename(img.split("?")[0]))),
                           "opportunity_title": r.get("title"), "verdict": v, "source_site": site})
         if kw:
             tasks.append({"task_id": "kw_" + slug(kw),
                           "mode": "keyword", "toolName": KW_ROUTE,
-                          "arguments": {"keyWord": kw, "pageIndex": 1, "pageSize": 20,
+                          "arguments": {"keyWord": kw, "pageIndex": KW_SEARCH_PAGE, "pageSize": 20,
                                         "sortField": "orderCount30d", "sortType": "desc"},
                           "save_to": os.path.join(LINKFOX_MCP_DIR, "kw_%s.json" % slug(kw)),
                           "opportunity_title": r.get("title"), "verdict": v, "source_site": site})

@@ -29,8 +29,10 @@ MCP proxy_call（凭证由 WorkBuddy 注入），禁止脚本用 curl/urllib/req
   # spec-terms：⛔ 2026-11-20 停用，调用直接退出 2（代码留档）
 
 MCP 取数参数备忘（Agent 侧执行，不写进脚本）：
-  dld/productSearch      {"keyWord":"真空压缩袋","pageIndex":1,"pageSize":20}
-  alibaba1688/imageSearch{"imageUrl":"<主图URL>","page":1,"pageSize":20}
+  dld/productSearch      {"keyWord":"真空压缩袋","pageIndex":3,"pageSize":20}
+  alibaba1688/imageSearch{"imageUrl":"<主图URL>","page":3,"pageSize":20}
+  页码默认 3（深页）：2026-12-01 MY 批实测浅页可发率 20%、page3/4 为 35%（1.75×）；
+  浅页同款已被历史铺货消耗，只作补充。
 退出码：0 成功 / 1 部分跳过（详见 stdout）/ 2 输入或参数问题
 """
 import argparse
