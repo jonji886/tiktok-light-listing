@@ -12,21 +12,27 @@ cookie/签名，把商品级曝光/点击/加购/成交按时点回填进 `erp_d
       → 本地 tiktok_list*.csv：货源ID → ttl_id
       → backflow.csv：ttl_id 主键
 
-时点口径（与 backflow.py 一致，显式 --stage 指定，不自动推断窗口）：
-    t2  只回填曝光（入池检查）
-    t7  曝光 / 点击 / 加购（四象限判定）
-    t20 订单数 / GMV（退款率、延迟发货率罗盘商品表没有，保持留空）
+时点口径（2026-12-01 改为自动推导）：
+    窗口 [start,end] 必须**包含**检查点 due=publish+N（N∈{2,7,20}）才算该时点观测；
+    多命中取 due 最靠近窗口终点的那个；不命中 → ad_hoc，**观测照样入账但不进判定**。
+    这样"近 30 天累计"不会被误当成 T+7。
+
+三层结构（2026-12-01）：
+    观测层  erp_data/obs.jsonl   一行一个 (商品×窗口) 事实，只追加
+    视图层  erp_data/backflow.csv 由观测层回填的判定宽表
+    本脚本 负责 xlsx 解析 → 观测落账 → 视图回填 → 覆盖率自检
 
 纪律（沿用 backflow）：
   - 只读本地文件；读不到的指标标缺失，绝不填 0 冒充「零曝光/零成交」。
   - 默认 dry-run；--apply 才写盘。已有非空值默认保护不覆盖，--overwrite 才覆盖。
   - `-` / `--` / 空 = 缺失；`0` / `RM0.00` = 真实零值，二者必须区分。
+  - 无窗口的文件**拒收**：没有窗口的曝光数字无法归因。
 
 用法：
-    python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx \
-        --stage t7 --region MY            # 预览，不写盘
-    python3 scripts/backflow_import.py --file product_list.xlsx \
-        --stage t7 --region MY --apply   # 写回 backflow.csv
+    python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx --region MY
+    python3 scripts/backflow_import.py --inbox --region MY --apply      # 批量吃 inbox
+    python3 scripts/backflow_import.py --file x.xlsx --sparse-zero --apply
+        # 稀疏表判零：未出现在导出里的在售品曝光记 0（INFERRED，默认关）
 """
 
 import argparse
@@ -36,12 +42,14 @@ import json
 import os
 import sys
 import time
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.realpath(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import backflow  # noqa: E402  复用 HEADER / read_rows / write_rows
+import obs       # noqa: E402  观测账本（2026-12-01 三层拆分）
 
 ERP_DIR = os.path.join(ROOT, "erp_data")
 
@@ -162,14 +170,25 @@ def read_compass_csv(path):
 
 
 def read_compass_xlsx(path):
+    """零依赖读取（2026-12-01 改）：原来只走 openpyxl，而本机环境没装，
+    xlsx 这条路实际上是断的。现走 xlsx_lite（zipfile+XML），保留 openpyxl
+    作为兜底（若将来装了且 xlsx_lite 解析失败）。"""
     try:
-        import openpyxl  # 可选依赖：仅读 xlsx 时需要
-    except ImportError as exc:  # pragma: no cover - 环境差异
-        raise SystemExit("读取 .xlsx 需要 openpyxl：pip3 install openpyxl（或先把导出另存为 .csv）") from exc
-    wb = openpyxl.load_workbook(path, data_only=True)
-    ws = wb.worksheets[0]
-    rows = [[("" if c is None else c) for c in row] for row in ws.iter_rows(values_only=True)]
-    return _rows_to_records(rows)
+        import xlsx_lite
+        rows = xlsx_lite.read_rows(path)
+        if not rows:
+            raise ValueError("空工作簿")
+        return _rows_to_records(rows)
+    except Exception as exc:  # noqa: BLE001 —— 兜底到 openpyxl，两者都失败才算真失败
+        try:
+            import openpyxl
+        except ImportError:
+            raise SystemExit("[import] 读取 .xlsx 失败：%s（且未安装 openpyxl）" % exc)
+        wb = openpyxl.load_workbook(path, data_only=True)
+        ws = wb.worksheets[0]
+        rows2 = [[("" if c is None else c) for c in row]
+                 for row in ws.iter_rows(values_only=True)]
+        return _rows_to_records(rows2)
 
 
 def read_compass_file(path):
@@ -281,57 +300,218 @@ def apply_import(backflow_rows, records, num_to_ttl, stage,
     return {"updated": updated, "skipped": skipped, "unmatched": unmatched}
 
 
-# ────────────────────────── CLI ──────────────────────────
-def main():
-    ap = argparse.ArgumentParser(description="罗盘导出文件批量回填 backflow.csv")
-    ap.add_argument("--file", required=True, help="罗盘商品明细导出 .xlsx 或 .csv")
-    ap.add_argument("--stage", required=True, choices=["t2", "t7", "t20"],
-                    help="回填时点：t2 曝光 / t7 曝光点击加购 / t20 订单GMV")
-    ap.add_argument("--region", default="", help="只回填该站点（如 MY）")
-    ap.add_argument("--apply", action="store_true", help="写回 backflow.csv（默认 dry-run）")
-    ap.add_argument("--overwrite", action="store_true", help="覆盖已有非空回填值")
-    args = ap.parse_args()
+# ────────────────────────── 观测层接入（2026-12-01）──────────────────────────
+def read_window(path):
+    """从导出文件表头读「数据分析日期」→ (start, end)；读不到 (None, None)。
 
-    if not os.path.exists(args.file):
-        print("[import] 文件不存在：%s" % args.file)
-        return 2
+    窗口是观测的一部分：脱离窗口的曝光数字无意义，所以窗口读不到的文件
+    **不进观测层**（宁可不记，也不记一条没法归因的观测）。
+    """
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        import xlsx_lite
+    except ImportError:  # pragma: no cover - xlsx_lite 与脚本同目录
+        return None, None
+    try:
+        if ext == ".csv":
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                return xlsx_lite.parse_window([list(r) for r in csv.reader(f)])
+        return xlsx_lite.parse_window(xlsx_lite.read_rows(path))
+    except (ValueError, KeyError, OSError, zipfile.BadZipFile):
+        return None, None
 
-    records = read_compass_file(args.file)
-    print("[import] 解析到 %d 条商品记录" % len(records))
+
+def resolve_stages(records, num_to_ttl, pub_by_ttl, window, fixed_stage=""):
+    """每条记录该落哪个时点 → (groups{stage:[rec]}, adhoc[(rec, 原因)])。
+
+    fixed_stage 非空时不做推导（兼容旧的 --stage t7 手工口径）。
+    """
+    groups, adhoc = {}, []
+    for rec in records:
+        if fixed_stage:
+            groups.setdefault(fixed_stage, []).append(rec)
+            continue
+        ttl = num_to_ttl.get(rec["num_iid"])
+        pub = pub_by_ttl.get(ttl or "", "")
+        st, why = obs.stage_for(pub, window)
+        if st == "ad_hoc":
+            adhoc.append((rec, "%s（ttl=%s 发布日=%s）" % (why, ttl or "?", pub or "?")))
+            continue
+        groups.setdefault(st, []).append(rec)
+    return groups, adhoc
+
+
+def apply_sparse_zero(backflow_rows, expected, observed_nums, window, overwrite=False):
+    """罗盘是稀疏表：未出现在导出里的在售品 → 窗口内曝光为 0（INFERRED 口径）。
+
+    只写 `*_exposure = 0` 一个字段，不代办点击/加购/订单——那三项是
+    "曝光为 0 的必然结果"，写进去只会制造虚假精度。note 里留痕口径来源。
+    """
+    by_ttl = {str(r.get("ttl_id") or ""): r for r in backflow_rows}
+    touched, skipped = [], []
+    for it in expected:
+        num = it.get("num_iid") or ""
+        if num and num in observed_nums:
+            continue
+        row = by_ttl.get(it["ttl_id"])
+        if row is None:
+            continue
+        st, why = obs.stage_for(row.get("publish_date"), window)
+        if st == "ad_hoc":
+            continue
+        field = "t2_exposure" if st == "t2" else "t7_exposure"
+        existing = str(row.get(field) or "").strip()
+        if existing and not overwrite:
+            skipped.append({"ttl_id": it["ttl_id"], "blocked": field})
+            continue
+        row[field] = "0"
+        row["note"] = (str(row.get("note") or "") +
+                       " | sparse-zero:%s~%s(INFERRED)" % window).strip(" |")
+        row["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        touched.append({"ttl_id": it["ttl_id"], "field": field, "stage": st,
+                        "why": why, "title": row.get("title") or ""})
+    return {"touched": touched, "skipped": skipped}
+
+
+def ingest_one(path, args, obs_records_all=None):
+    """单文件全流程：解析 → 窗口 → 观测落账 → 视图回填 → 覆盖率。返回 dict。"""
+    name = os.path.basename(path)
+    records = read_compass_file(path)
+    w_start, w_end = (args.start or None, args.end or None)
+    if not (w_start and w_end):
+        w_start, w_end = read_window(path)
+    if not (w_start and w_end):
+        return {"file": name, "error": "读不到「数据分析日期」窗口，拒收（观测必须带窗口）"}
+    window = (w_start, w_end)
 
     num_to_ttl, num_to_offer, offer_to_ttl = build_id_map()
-    print("[import] 映射：商品ID→货源ID %d 条；货源ID→ttl_id %d 条；闭环 %d 条"
-          % (len(num_to_offer), len(offer_to_ttl), len(num_to_ttl)))
-
     backflow_rows = backflow.read_rows(backflow.BACKFLOW)
-    if not backflow_rows:
-        print("[import] backflow.csv 为空，先跑 python3 scripts/backflow.py sync")
+    pub_by_ttl = {str(r.get("ttl_id") or ""): str(r.get("publish_date") or "")
+                  for r in backflow_rows}
+
+    digest = obs.sha256_file(path)
+    out = {"file": name, "window": window, "records": len(records), "sha256": digest,
+           "map": {"num→offer": len(num_to_offer), "offer→ttl": len(offer_to_ttl),
+                   "闭环": len(num_to_ttl)},
+           "obs_written": 0, "obs_dup": 0, "ad_hoc": [], "updated": [],
+           "skipped": [], "unmatched": [], "sparse": {"touched": [], "skipped": []},
+           "coverage": {}}
+
+    # ① 观测层：无论时点能不能对上，观测事实都先记下来（窗口+指标都在账本里）
+    merged_obs = obs.read_all(args.obs_path)[0]
+    if not args.no_obs:
+        obs_records = obs.build_records(records, name, digest, window, args.region)
+        if args.apply:
+            written, dup = obs.append(obs_records, args.obs_path)
+            merged_obs = obs.read_all(args.obs_path)[0]
+        else:
+            written, dup = obs.preview_append(obs_records, args.obs_path)
+            seen = {r.get("obs_id") for r in merged_obs}
+            merged_obs = merged_obs + [r for r in obs_records
+                                       if r.get("obs_id") not in seen]
+        out["obs_written"], out["obs_dup"] = written, dup
+
+    # ② 视图层：只有对得上检查点的观测才写 backflow.csv
+    groups, adhoc = resolve_stages(records, num_to_ttl, pub_by_ttl, window,
+                                   args.stage if args.stage != "auto" else "")
+    out["ad_hoc"] = [{"num_iid": r["num_iid"], "why": w} for r, w in adhoc]
+    for st, recs in sorted(groups.items()):
+        res = apply_import(backflow_rows, recs, num_to_ttl, st,
+                           overwrite=args.overwrite, region=args.region)
+        out["updated"] += res["updated"]
+        out["skipped"] += res["skipped"]
+        out["unmatched"] += res["unmatched"]
+
+    # ③ 稀疏零：显式开关，默认只报不写
+    identity = obs.load_identity()
+    if args.sparse_zero:
+        observed_nums = set(obs.by_window(merged_obs, window, args.region))
+        expected = obs.expected_items(identity, args.region)
+        out["sparse"] = apply_sparse_zero(backflow_rows, expected, observed_nums,
+                                          window, overwrite=args.overwrite)
+
+    # ④ 覆盖率：分母是在售快照（全量），不是文件行数、也不是 backflow 行数
+    cov = obs.coverage(merged_obs, window, identity, args.region)
+    out["coverage"] = {k: cov[k] for k in ("on_sale", "observed", "unobserved")}
+
+    if args.apply:
+        backflow.write_rows(backflow_rows, backflow.BACKFLOW)
+        out["written_to"] = backflow.BACKFLOW
+    return out
+
+
+def _print_report(out, apply):
+    if out.get("error"):
+        print("[import] %s → 拒收：%s" % (out["file"], out["error"]))
+        return
+    print("\n[import] %s | 窗口 %s~%s | 记录 %d | sha256 %s"
+          % (out["file"], out["window"][0], out["window"][1],
+             out["records"], out["sha256"][:12]))
+    print("[import] 映射：商品ID→货源 %d；货源→ttl %d；闭环 %d"
+          % (out["map"]["num→offer"], out["map"]["offer→ttl"], out["map"]["闭环"]))
+    print("[obs] 新增观测 %d 条｜已存在跳过 %d 条"
+          % (out["obs_written"], out["obs_dup"]))
+    print("[view] 待写视图 %d 条｜原值保护 %d 条｜未匹配 %d 条｜窗口对不上 %d 条"
+          % (len(out["updated"]), len(out["skipped"]),
+             len(out["unmatched"]), len(out["ad_hoc"])))
+    for u in out["updated"]:
+        print("  + %-19s %s %s" % (u["ttl_id"], u["changes"], (u["title"] or "")[:22]))
+    if out["ad_hoc"]:
+        print("  （窗口对不上的不进判定，观测已入账，可换窗口重算）")
+        for a in out["ad_hoc"][:5]:
+            print("    ~ %s %s" % (a["num_iid"], a["why"]))
+    if out["sparse"]["touched"]:
+        print("[sparse] 判零 %d 条（未出现在导出 → 曝光 0，INFERRED）"
+              % len(out["sparse"]["touched"]))
+    cov = out.get("coverage") or {}
+    if cov.get("on_sale"):
+        print("[覆盖] 在售 %d｜有观测 %d｜无观测 %d｜%.1f%%"
+              % (cov["on_sale"], cov["observed"], cov["unobserved"],
+                 100.0 * cov["observed"] / cov["on_sale"]))
+    if not apply:
+        print("[import] dry-run：未写盘（加 --apply 落盘）")
+
+
+# ────────────────────────── CLI ──────────────────────────
+def main():
+    ap = argparse.ArgumentParser(description="罗盘导出 → 观测账本 + backflow 视图")
+    ap.add_argument("--file", action="append", default=[],
+                    help="罗盘商品明细导出 .xlsx/.csv（可多次给）")
+    ap.add_argument("--inbox", nargs="?", const=obs.INBOX_DIR, default="",
+                    help="批量处理目录（裸 --inbox 用 %s）" % obs.INBOX_DIR)
+    ap.add_argument("--stage", default="auto", choices=["auto", "t2", "t7", "t20"],
+                    help="auto=按窗口∩检查点自动推导（推荐）；其余为手工强制时点")
+    ap.add_argument("--region", default="", help="只回填该站点（如 MY）")
+    ap.add_argument("--start", default="", help="覆盖窗口起点 YYYY-MM-DD（默认读文件表头）")
+    ap.add_argument("--end", default="", help="覆盖窗口终点 YYYY-MM-DD")
+    ap.add_argument("--apply", action="store_true", help="写盘（默认 dry-run）")
+    ap.add_argument("--overwrite", action="store_true", help="覆盖已有非空回填值")
+    ap.add_argument("--no-obs", action="store_true", help="只写视图，不落观测账本")
+    ap.add_argument("--obs-path", default=obs.OBS_PATH, help="观测账本路径")
+    ap.add_argument("--sparse-zero", action="store_true",
+                    help="未出现在导出里的在售品判曝光 0（INFERRED 口径，默认关）")
+    args = ap.parse_args()
+
+    files = list(args.file or [])
+    if args.inbox or not files:
+        inbox = args.inbox or obs.INBOX_DIR
+        if os.path.isdir(inbox):
+            files += sorted(os.path.join(inbox, f) for f in os.listdir(inbox)
+                            if f.lower().endswith((".xlsx", ".csv")))
+    if not files:
+        print("[import] 没有可处理的文件：--file 或把导出丢进 %s" % obs.INBOX_DIR)
         return 2
 
-    result = apply_import(backflow_rows, records, num_to_ttl, args.stage,
-                         overwrite=args.overwrite, region=args.region)
+    for f in files:
+        if not os.path.exists(f):
+            print("[import] 跳过（不存在）：%s" % f)
+            continue
+        out = ingest_one(f, args)
+        _print_report(out, args.apply)
 
-    print("\n【将写入】%d 条" % len(result["updated"]))
-    for u in result["updated"]:
-        print("  %-19s %s %s" % (u["ttl_id"], u["changes"], (u["title"] or "")[:24]))
-    if result["skipped"]:
-        print("\n【保留原值未覆盖】%d 条（加 --overwrite 可覆盖）" % len(result["skipped"]))
-        for s in result["skipped"]:
-            print("  %-19s 已填 %s" % (s["ttl_id"], ",".join(s["blocked"])))
-    if result["unmatched"]:
-        print("\n【未匹配】%d 条" % len(result["unmatched"]))
-        for u in result["unmatched"]:
-            print("  %-19s %s | %s" % (u["num_iid"], u["reason"], (u["title"] or "")[:24]))
-
-    if not args.apply:
-        print("\n[import] dry-run：未写盘。确认无误后加 --apply 写回 %s" % backflow.BACKFLOW)
-        return 0
-
-    backflow.write_rows(backflow_rows, backflow.BACKFLOW)
-    print("\n[import] 已写回 %s（更新 %d / 跳过 %d / 未匹配 %d）"
-          % (backflow.BACKFLOW, len(result["updated"]),
-             len(result["skipped"]), len(result["unmatched"])))
-    print("[import] 下一步：python3 scripts/backflow.py judge")
+    if args.apply:
+        print("\n[import] 视图已写回 %s" % backflow.BACKFLOW)
+        print("[import] 下一步：python3 scripts/backflow.py judge")
     return 0
 
 

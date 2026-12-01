@@ -1045,21 +1045,56 @@ python3 scripts/backflow.py judge                # 按 cadence 阈值算 kill/�
 python3 scripts/backflow.py stats                # 判定分布 + 赢家/待下架清单
 ```
 
-**罗盘导出批量回填（2026-11-25 新增，P0-1）**：商家后台「罗盘 → 商品数据分析 → 详细信息」导出商品级 xlsx，
-脚本只读本地文件批量解析回填，不联网、不碰 cookie/签名。关联链：罗盘商品 ID(numIid) → 发布后快照 outerId(货源ID) → 本地 list 的 ttl_id。
+**罗盘导出回填（2026-12-01 重构为三层：观测账本 / 视图 / 采集）**
+
+旧版把三件正交的事压进 `backflow.csv` 一张宽表：观测事实、身份映射、判定结论。后果是
+① 一个品只有 t2/t7/t20 三个观测点；② 改规则无法重算历史；③ **空单元格分不清"真实零曝光"和"这次没导到这品"**。
+现拆为三层，`backflow.csv` 降级为派生视图：
+
+| 层 | 文件 | 性质 |
+|---|---|---|
+| 观测层 | `erp_data/obs.jsonl` | 一行一个 (商品×窗口) 事实，append-only，sha256 幂等 |
+| 身份层 | 快照+`tiktok_list*.csv`+backflow 合成 | num_iid ↔ offer_id ↔ ttl_id，可随时重建 |
+| 视图层 | `erp_data/backflow.csv` | 由观测层回填，判定只读它 |
 
 ```bash
-# 商品有新增时先刷新平台商品快照（翻页聚合全量 tiktok，numIid→货源ID 映射来源）
-python3 scripts/site_goods.py list --platform tiktok --out erp_data/site_list_tiktok_full.json
-# 预览（默认 dry-run，不写盘）；--stage t2 只填曝光 / t7 曝光点击加购 / t20 订单GMV
-python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx --stage t7 --region MY
-# 确认匹配无误后写回 backflow.csv（已有非空值默认保护，--overwrite 才覆盖）
-python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx --stage t7 --region MY --apply
+# ① 手工/B 路径拿到导出文件后（默认 dry-run，自动读表头「数据分析日期」当窗口）
+python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx --region MY
+python3 scripts/backflow_import.py --file ~/Downloads/product_list.xlsx --region MY --apply
+
+# ② 时点不再手填：窗口∩检查点自动判定；对不上的记为 ad_hoc，观测照样入账但不进判定
+#    规则：due=publish+N(N∈2/7/20) 必须落在窗口内；多命中取最靠近窗口终点的；
+#    且**本款有效跨度**不得超过上限（t2≤3天 / t7≤9天 / t20≤14天，`obs.MAX_SPAN_DAYS`）
+#    → 两个作用：① "近30天累计"不会冒充 T+7；② 发布后 7 天才导出的表不会冒充 T+2
+#    实测 2026-12-01：11-25 导入的 7 天窗口，31 条里 20 条原是"7天累计当 T+2"的错口径，
+#    加上跨度守卫后只剩 11 条合法 t7 + 30 条 ad_hoc
+
+# ③ 查看账本与覆盖率（分母 = 在售快照全量，不是导出文件行数）
+python3 scripts/obs.py stats
+python3 scripts/obs.py coverage --region MY -v
 ```
 
-- 注意：「商品流量」页导出的是**渠道汇总表**（联盟/直播/视频/商品卡，无商品 ID），不能用于商品级回填；必须用「详细信息」页导出。
-- `-` / `--` / 空 = 缺失，留空不填；`0` / `RM0.00` = 真实零值。T+20 的退款率、延迟发货率罗盘商品表没有，保持留空，不估算。
-- 仍无官方 Open API 直连：离线复刻接口被设备指纹签名（msToken/X-Bogus/X-Gnarly）与风控卡住，短期不做；合规正路是申请官方 Open API 权限。
+- **稀疏表口径（2026-12-01 实测，两个独立文件互证）**：罗盘商品明细**只列有曝光的商品**（11/19–11/25 只列 4 行，恰是 backflow 里唯一 4 条有 t7 值的品）。所以"导出里没有这品"= 该窗口零曝光。这是 INFERRED 口径，写盘需显式 `--sparse-zero`（只写 `*_exposure=0`，不代办点击/加购/订单）。
+- **三态必须分开**：`0` = 真实零值；`-`/空 = 字段缺失；`UNOBSERVED` = 导出里没这品。混用会让入池率分母算错。
+- **无窗口的文件拒收**：没有「数据分析日期」的导出不进账本——脱离窗口的曝光数字无法归因。
+- 「商品流量」页导出的是**渠道汇总表**（无商品 ID），不能用于商品级回填；必须用「详细信息」页。
+
+**自动采集（B 路径，2026-12-01 实测通）**：罗盘接口要 msToken/X-Bogus 签名，逆向又脆又招风控；但**用真浏览器点「导出数据」，签名由页面自己算**，根本不用碰。
+
+```bash
+python3 scripts/compass_pull.py plan --region MY --shortcut last7days --write   # 打印 URL + 写 pending
+# ↓ 以下由 Agent 用浏览器工具执行（不是脚本，脚本不碰浏览器）
+#   1) goto 上面打印的 URL（/compass/product-analysis?shop_region=MY&timeRange=起|止）
+#   2) 等 DOM 出现「导出数据」按钮 → 点它（同步下载，无异步报告中心）
+python3 scripts/compass_pull.py collect --region MY --apply                     # 收文件→校验窗口→落账
+```
+
+- 已验证的可选区间：**今天 / 最近 7 天 / 最近 30 天 + 日历自定义**（URL 为 `timeRange=起|止`，`shortcut` 为预设键）。
+- 坑①：URL 的 `timeRange` 与页面控件实际值可能差一天（实测 URL 写 12-02、控件是 12-01）→ **只信文件表头**，`collect` 会拦窗口不一致。
+- 坑②：文件名用**窗口起始日**，同起始日不同结束日会撞名、重复下载变 `(1)` → 去重靠 sha256，不靠文件名。
+- 坑③：页面还停在上一个窗口时直接点导出会导错区间 → `collect` 对比 pending 窗口，不一致必须显式 `--accept-mismatch`。
+- 仍无官方 Open API 直连：离线复刻接口被设备指纹签名卡住，短期不做；合规正路是申请官方 Open API 权限（是否含商品级曝光字段 UNKNOWN，需登录 Partner Center 查 API 列表）。
+- `scripts/backflow_import.py` 的 xlsx 解析已改为零依赖（`scripts/xlsx_lite.py`）；**2026-12-01 实测本机没装 openpyxl**，旧路径对 xlsx 实际是断的。
 
 **入池体检（2026-11-18 新增，P0：破零最关键，独立于 T+7 数据回流）**：
 不要等到 T+7 才发现没曝光。上架满 **48h** 就强制体检一次，两条证据都要记：
@@ -1284,6 +1319,14 @@ python3 scripts/backflow.py traffic --ttl-id <id> \
   ⚠️ 1688 详情页有 IP 级 baxia 风控：首连可通、连打会锁，降级为检索通道单图（linkfox|aibuy 按 data_source 如实标注，Cookie 放 `scripts/ali_cookie.txt`）；
   2026-11-20 起 `--from-csv` 消费 opportunity_sourcing.csv 的新列（image_url/ship_city_raw/company/data_source）：
   详情页城市缺失时用 ship_city_raw 经 city_from_location 归一化补 ship_city，来源口径写进 reason
+- `scripts/obs.py`：**观测账本（2026-12-01 新增）**——`obs.jsonl` append-only，一行一个 (商品×窗口) 事实；
+  `stage_for` 按「窗口∩检查点」推导时点（对不上记 ad_hoc 不进判定）；`coverage` 覆盖率分母取**在售快照全量**
+  （不是导出文件行数、也不是 backflow 行数——后者实测只有 99/162，会把覆盖率算高）。CLI：`stats` / `coverage`
+- `scripts/xlsx_lite.py`：**零依赖 xlsx 读取（2026-12-01 新增）**——zipfile+XML 取第一张表值矩阵、按列字母对齐空单元格、
+  解析罗盘「数据分析日期」两种写法（单格 `~` / 双格 `-`）。存在的理由：本机实测**没装 openpyxl**，旧 xlsx 路径是断的
+- `scripts/compass_pull.py`：**罗盘自动采集（B 路径，2026-12-01 新增）**——`plan` 算窗口+打印 URL+写 pending；
+  `collect` 找最新导出→校验窗口≠请求窗口（拦串批）→移入 inbox→落账。**脚本不碰浏览器**：点「导出数据」由 Agent
+  用浏览器工具执行（真浏览器点按钮，签名由页面自己算，不用逆 msToken/X-Bogus）
 - `scripts/backflow.py`：**数据回流闭环（2026-11-12 新增）**——`sync` 自动排 T+2/T+7/T+20、`due` 报到期待填（退出码 1 = 有逾期）、
   `mark` 抄数值、`judge` 出 kill/培养/放大、`stats` 出分布与清单。数据仍要人工从后台抄，但**不用再记哪天看哪款**
 - `scripts/health_check.py`：**接口契约 smoke test（2026-11-12 新增，只读）**——跨 skill 依赖哈希与上游漂移、

@@ -195,5 +195,84 @@ class TestApplyImport(unittest.TestCase):
         self.assertEqual(r111["t7_clicks"], "")
 
 
+class TestResolveStages(unittest.TestCase):
+    """2026-12-01：时点由「窗口∩检查点」自动推导，不再由人指定。"""
+
+    def _records(self):
+        return [{"num_iid": "n1", "exposure": 1.0}, {"num_iid": "n2", "exposure": 2.0},
+                {"num_iid": "n3", "exposure": 3.0}]
+
+    def test_groups_by_window_hit(self):
+        num_to_ttl = {"n1": "t1", "n2": "t2", "n3": "t3"}
+        pub = {"t1": "2026-11-19", "t2": "2026-11-29", "t3": ""}
+        groups, adhoc = bi.resolve_stages(self._records(), num_to_ttl, pub,
+                                          ("2026-11-25", "2026-12-01"))
+        self.assertEqual([r["num_iid"] for r in groups["t7"]], ["n1"])
+        self.assertEqual([r["num_iid"] for r in groups["t2"]], ["n2"])
+        self.assertEqual([r["num_iid"] for r, _ in adhoc], ["n3"])  # 发布日缺失
+
+    def test_fixed_stage_bypasses_inference(self):
+        groups, adhoc = bi.resolve_stages(self._records(), {}, {}, 
+                                          ("2026-11-25", "2026-12-01"), "t7")
+        self.assertEqual(len(groups["t7"]), 3)
+        self.assertEqual(adhoc, [])
+
+    def test_adhoc_records_do_not_enter_view(self):
+        groups, adhoc = bi.resolve_stages(
+            [{"num_iid": "n1", "exposure": 1.0}], {"n1": "t1"},
+            {"t1": "2026-01-01"}, ("2026-11-25", "2026-12-01"))
+        self.assertEqual(groups, {})
+        self.assertEqual(len(adhoc), 1)
+
+
+class TestSparseZero(unittest.TestCase):
+    """罗盘是稀疏表：未出现在导出 → 曝光 0（INFERRED，只写曝光，不代办其它）。"""
+
+    def _rows(self):
+        return [{"ttl_id": "t1", "offer_id": "o1", "region": "MY",
+                 "publish_date": "2026-11-19", "t7_exposure": "", "t7_clicks": "",
+                 "t7_add_cart": "", "note": ""},
+                {"ttl_id": "t2", "offer_id": "o2", "region": "MY",
+                 "publish_date": "2026-11-19", "t7_exposure": "9", "t7_clicks": "",
+                 "t7_add_cart": "", "note": ""}]
+
+    def test_marks_zero_only_for_unobserved(self):
+        expected = [{"ttl_id": "t1", "num_iid": "n1"},
+                    {"ttl_id": "t2", "num_iid": "n2"}]
+        rows = self._rows()
+        res = bi.apply_sparse_zero(rows, expected, {"n2"},
+                                   ("2026-11-25", "2026-12-01"))
+        self.assertEqual([t["ttl_id"] for t in res["touched"]], ["t1"])
+        row = rows[0]
+        self.assertEqual(row["t7_exposure"], "0")
+        self.assertEqual(row["t7_clicks"], "")          # 不代办点击
+        self.assertIn("sparse-zero", row["note"])
+
+    def test_existing_value_protected(self):
+        rows = self._rows()
+        res = bi.apply_sparse_zero(rows, [{"ttl_id": "t2", "num_iid": "n2"}], set(),
+                                   ("2026-11-25", "2026-12-01"))
+        self.assertEqual(res["touched"], [])
+        self.assertEqual(res["skipped"][0]["ttl_id"], "t2")
+        self.assertEqual(rows[1]["t7_exposure"], "9")
+
+
+class TestReadWindow(unittest.TestCase):
+    def test_csv_window(self):
+        tmp = tempfile.mkdtemp()
+        p = os.path.join(tmp, "p.csv")
+        with open(p, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("数据分析日期: 19/11/2026~25/11/2026\n")
+            f.write("商品名,商品 ID\nx,1738\n")
+        self.assertEqual(bi.read_window(p), ("2026-11-19", "2026-11-25"))
+
+    def test_missing_window(self):
+        tmp = tempfile.mkdtemp()
+        p = os.path.join(tmp, "p.csv")
+        with open(p, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("商品名,商品 ID\nx,1738\n")
+        self.assertEqual(bi.read_window(p), (None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
