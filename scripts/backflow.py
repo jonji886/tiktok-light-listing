@@ -641,6 +641,86 @@ def cmd_traffic_due(args):
     return 1 if pending else 0
 
 
+# ────────────────────────── 批次完成定义（DoD，2026-12-03 P0-1）──────────────────────────
+# 诊断：157 款在售 × 7 天窗口合计曝光 96 次（obs.jsonl 实算），入池体检 0 次、
+# 三件套大面积逾期——「在售即完成」的批次定义让流量动作系统性掉队。
+# DoD = 四路验证（driver 既有）+ T+0 三件套留痕 + T+2 入池体检排期。
+# 体检本身要等 48h 后人工做，批次结束时只能「排期 + 到期强制触发」，不能假完成。
+def dod_status(ttl_ids, today=None, bf_rows=None, traffic_rows=None):
+    """按批次点名清单算 DoD 状态（纯函数，离线可测）。
+
+    返回 {"complete": bool, "items": [...], "summary": {...}}：
+      traffic_missing  三件套缺项（中文名列表；true+日期双证才算做过）
+      index_due        入池体检到期日（publish_date + 48h 口径，缺日期为 ""）
+      index_done       已有体检判定（index_check.csv verdict 非空）
+    complete = 所有品三件套齐 且（体检已做 或 尚未到期）。
+    """
+    today = today or today_iso()
+    cfg = load_config()
+    hours = int(cfg["index_check_hours"])
+    bf = bf_rows if bf_rows is not None else read_rows(BACKFLOW)
+    bfmap = {str(r.get("ttl_id")): r for r in bf}
+    tfmap = {str(r.get("ttl_id")): r
+             for r in (traffic_rows if traffic_rows is not None else read_traffic())}
+    ixmap = {str(r.get("ttl_id")): r for r in read_index()}
+    items, n_ok = [], 0
+    for tid in ttl_ids:
+        tid = str(tid)
+        src = bfmap.get(tid, {})
+        pub = str(src.get("publish_date") or "").strip()
+        gaps = traffic_missing(tfmap.get(tid, {}))
+        due = date_add(pub, (hours + 23) // 24) if pub else ""
+        done = bool(str((ixmap.get(tid) or {}).get("verdict") or "").strip())
+        index_pending = bool(pub) and not done and days_between(pub, today) * 24 >= hours
+        ok = not gaps and not index_pending
+        n_ok += ok
+        items.append({"ttl_id": tid, "publish_date": pub,
+                      "traffic_missing": gaps, "index_due": due,
+                      "index_done": done, "index_overdue": index_pending,
+                      "ok": ok})
+    return {"complete": n_ok == len(items) and bool(items),
+            "items": items,
+            "summary": {"total": len(items), "ok": n_ok,
+                        "traffic_gap": sum(1 for i in items if i["traffic_missing"]),
+                        "index_overdue": sum(1 for i in items if i["index_overdue"])}}
+
+
+def cmd_dod(args):
+    """批次 DoD 检查：--ttl-ids 点名清单（driver 落盘用）或 --all 全量在售。
+    退出码 0=全部达标；1=有缺口（三件套未完成或体检逾期）；2=无数据。"""
+    if args.ttl_ids:
+        tids = [t.strip() for t in args.ttl_ids.split(",") if t.strip()]
+    else:
+        tids = [str(r.get("ttl_id")) for r in read_rows(BACKFLOW) if r.get("ttl_id")]
+    if not tids:
+        print("[dod] 无清单：先 backflow.py sync，或用 --ttl-ids 点名")
+        return 2
+    st = dod_status(tids, today=args.today or None)
+    if args.json:
+        print(json.dumps(st, ensure_ascii=False, indent=1))
+    else:
+        s = st["summary"]
+        print("=== 批次 DoD（%d 品：达标 %d｜三件套缺 %d｜体检逾期 %d）==="
+              % (s["total"], s["ok"], s["traffic_gap"], s["index_overdue"]))
+        for it in st["items"]:
+            if it["ok"]:
+                continue
+            why = []
+            if it["traffic_missing"]:
+                why.append("三件套缺:" + "/".join(it["traffic_missing"]))
+            if it["index_overdue"]:
+                why.append("入池体检逾期(应检日 %s)" % it["index_due"])
+            elif not it["index_done"] and it["index_due"]:
+                why.append("体检待做(到期 %s)" % it["index_due"])
+            print("  ✗ %-19s %s" % (it["ttl_id"], "；".join(why)))
+        if st["complete"]:
+            print("✓ 全部达标：在售 + 三件套留痕 + 体检已做/未到期")
+        else:
+            print("\n回填：backflow.py traffic --ttl-id <id> ...（三件套）")
+            print("      backflow.py index --ttl-id <id> --found yes|no ...（体检）")
+    return 0 if st["complete"] else 1
+
+
 # ────────────────────────── judge ──────────────────────────
 def num(v):
     try:
@@ -857,12 +937,18 @@ def main():
     td.add_argument("--today", default="")
     td.add_argument("--json", action="store_true")
 
+    dd = sub.add_parser("dod", help="批次完成定义检查：在售+三件套留痕+入池体检（退出码 1 = 有缺口）")
+    dd.add_argument("--ttl-ids", default="", help="逗号分隔点名清单；缺省=全量 backflow 在售")
+    dd.add_argument("--today", default="")
+    dd.add_argument("--json", action="store_true")
+
     args = ap.parse_args()
     return {
         "sync": cmd_sync, "due": cmd_due, "mark": cmd_mark,
         "judge": cmd_judge, "stats": cmd_stats,
         "index": cmd_index, "index-due": cmd_index_due, "index-stats": cmd_index_stats,
         "traffic": cmd_traffic, "traffic-due": cmd_traffic_due,
+        "dod": cmd_dod,
     }[args.cmd](args)
 
 

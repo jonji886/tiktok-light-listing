@@ -54,7 +54,75 @@ def parse_kv(s):
     return out
 
 
+def build_title_only(d, args):
+    """--title-only：在售品单变量改标题（2026-12-03 P0-2 标题同质化实验）。
+
+    背景：20 款围裙共用同一标题「Apron Dapur Wanita Rumah Comel Tahan Lasak」，
+    搜索词覆盖塌缩成一条，疑似入池杀手（INFERRED，待曝光对照验证）。
+    普通 edit 路径会按当前 pricing.yaml 重算全部 SKU 价（实测 12.82→11.75），
+    改标题实验若同时动价就不是单变量。本路径**只改 title，其余字段原样保留**：
+    不重算价、不动 SKU/库存/主图/描述/类目。
+    守卫：汉字零容忍 / 长度 25-90 / 热搜词根 ≥3（config/keywords/my.txt）/
+    与现标题相同拒绝 / 竞品平台词拒绝（提报前置检查同源词表）。
+    """
+    v2 = (d.get("reqInfo") or {}).get("tikTokItemModel", {}).get("productCreateRequestV2") or {}
+    if not v2.get("skus"):
+        return None, None, ["detail 无 skus（可能已被清）"]
+    title = (getattr(args, "title", "") or "").strip()
+    problems = []
+    if not title:
+        problems.append("--title-only 必须配 --title")
+        return None, None, problems
+    if re.search(r"[\u4e00-\u9fff]", title):
+        problems.append("TITLE_CJK: 标题含汉字，拒绝")
+    if not 25 <= len(title) <= 90:
+        problems.append("标题长度 %d 不在 25-90（title_pool 同口径）" % len(title))
+    old = str(v2.get("title") or d.get("title") or "").strip()
+    if title == old:
+        problems.append("新标题与现标题相同，无实验意义")
+    # 热搜词根（与 listing_quality_gate 同源词表；MY 以外站点暂不支持本路径）
+    if getattr(args, "site", "MY") == "MY":
+        kw_path = os.path.join(ROOT, "config", "keywords", "my.txt")
+        roots = []
+        if os.path.exists(kw_path):
+            roots = [l.strip().lower() for l in open(kw_path, encoding="utf-8")
+                     if l.strip() and not l.startswith("#")]
+        low = title.lower()
+        hit = sorted({r for r in roots if r in low})
+        if len(hit) < 3:
+            problems.append("热搜词根命中 %d < 3（命中: %s）——先补词根再提交"
+                            % (len(hit), ",".join(hit) or "无"))
+    banned_path = os.path.join(ROOT, "config", "banned_platform_words.txt")
+    if os.path.exists(banned_path):
+        low = re.sub(r"\s+", "", title.lower())
+        for w in open(banned_path, encoding="utf-8"):
+            w = w.strip().lower()
+            if w and not w.startswith("#") and w in low:
+                problems.append("标题含竞品平台词 %r（提报会被整单拦）" % w)
+    if problems:
+        return None, None, problems
+    m = copy.deepcopy(v2)
+    m["title"] = title
+    ri = d["reqInfo"]; ttm = ri["tikTokItemModel"]
+    cid = str(v2.get("category_id") or d.get("toCategoryId") or "")
+    tree = d.get("toCategoryIdTree") or ""
+    ntree = d.get("toCategoryNameTree") or ""
+    body = {"id": str(d.get("id") or args.ttl_id), "platform": "tiktok",
+            "sellerId": str(d.get("toSellerId") or ""),
+            "currency": d.get("currency") or "MYR",
+            "toCategoryId": cid, "toCategoryIdTree": tree, "toCategoryNameTree": ntree,
+            "title": title,
+            "itemModel": {**ri, "tikTokItemModel": {**ttm, "productCreateRequestV2": m}}}
+    miss = [k for k in ("sellerId", "toCategoryId", "title") if not body.get(k)]
+    if miss:
+        problems.append("title-only body 关键字段缺失 %s" % miss)
+        return None, None, problems
+    return body, m, []
+
+
 def build_body(d, args):
+    if getattr(args, "title_only", False):
+        return build_title_only(d, args)
     v2 = (d.get("reqInfo") or {}).get("tikTokItemModel", {}).get("productCreateRequestV2") or {}
     if not v2.get("skus"):
         return None, None, ["detail 无 skus（可能已被清）"]
@@ -342,6 +410,9 @@ def main():
     ap.add_argument("--desc-fields", action="append", default=[], help="渲染占位 k=v 多次")
     # ── 2026-11-24 固化（edit_my5.py 一次性脚本并进主工具；本批 5 品实测的三项末端拦截）──
     ap.add_argument("--title", default="", help="消费者向当地语标题（MY=马来语，须命中 ≥3 热搜词根）")
+    ap.add_argument("--title-only", action="store_true",
+                    help="在售品单变量改标题：只改 title，不重算价/不动 SKU/主图/描述/类目"
+                         "（2026-12-03 标题同质化实验；须配 --title，默认 dry-run）")
     ap.add_argument("--attr-names", default="",
                     help='属性名译文 "颜色=Warna,尺寸=Saiz,规格=Saiz"（ERP 不译属性名，不改必被汉字拒）')
     ap.add_argument("--sku-map", default="",

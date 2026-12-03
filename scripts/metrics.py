@@ -62,6 +62,9 @@ DEFAULT_PATHS = {
     "cost_ledger": "erp_data/_run/cost.jsonl",
     "rework": "erp_data/rework.csv",
     "trace_dir": "erp_data/_run/trace",
+    "category_eval": "erp_data/_run/category_eval.json",
+    "reconciliation": "erp_data/_run/reconciliation.json",
+    "gate_health": "erp_data/_run/gate_health.json",
 }
 
 BASELINE_HEADER = ["date", "kind", "items", "minutes", "minutes_per_item", "operator", "note"]
@@ -560,6 +563,67 @@ def hir(cfg):
                      wait_minutes=round(waits, 2), missing_wait=nowait)
 
 
+# ── L4/L5/L6 可辩护性（P0 映射 / P1 对账 / P2 闸门，2026-12-02）───────────
+# 这三层的原始数据由独立脚本算好落 JSON，metrics 只读不重算——避免两份口径。
+def _read_json(path):
+    if not path:
+        return None
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def l4(cfg):
+    """类目映射：错误率是门禁指标，弃权率是人工成本，两者不许合成一个「准确率」。"""
+    d = _read_json(cpath(cfg, "category_eval"))
+    m = (d or {}).get("metrics") or {}
+    n = m.get("n") or 0
+    out = [M("L4", "类目映射错误率", m.get("wrong"), n, "%",
+             "给了建议且 ID 不符 / 全部｜门禁=gate.category_error_rate（防退化底线）", 50, "样本"),
+           M("L4", "类目映射覆盖率", m.get("hit"), n, "%",
+             "给建议 / 全部；弃权不算错，但吃人工", 50, "样本"),
+           M("L4", "类目映射弃权率", m.get("abstain"), n, "%",
+             "歧义 + 无叶子 + 未收录 / 全部", 50, "样本"),
+           M("L4", "类目映射Top-1", m.get("correct"), m.get("hit"), "%",
+             "猜对 / 给建议（不含弃权）", 50, "建议")]
+    return out, dict(n=n, invalid=len((d or {}).get("invalid_map_entries") or []),
+                     map_size=(d or {}).get("map_size"),
+                     generated=(d or {}).get("generated"))
+
+
+def l5(cfg):
+    """批次对账：合格批次率 + 每批静默丢行数。丢行比失败危险，所以单列。"""
+    d = _read_json(cpath(cfg, "reconciliation")) or {}
+    tot = d.get("runs_total") or 0
+    okn = d.get("runs_ok") or 0
+    unexp = d.get("unexplained")
+    out = [M("L5", "对账批次合格率", okn, tot, "%",
+             "恒等式全成立的批次数 / 有 driver 日志的批次数", 5, "批次"),
+           M("L5", "每批静默丢行", unexp, tot, "个/批",
+             "UNEXPLAINED 差额数 / 批次数；目标 0", 5, "批次")]
+    return out, dict(runs=tot, ok=okn, unexplained=unexp,
+                     generated=d.get("generated"))
+
+
+def l6(cfg):
+    """闸门健康：过闸率 + 两个主闸的拦截率。不判对错，只给依据。"""
+    d = _read_json(cpath(cfg, "gate_health")) or {}
+    gh = d.get("gate_health") or {}
+    cand = gh.get("candidates") or 0
+    codes = {c.get("code"): c for c in (gh.get("codes") or [])}
+    c7 = codes.get("C⑦") or {}
+    b5 = codes.get("B⑤") or {}
+    out = [M("L6", "候选过闸率", gh.get("passed"), cand, "%",
+             "过闸 / 候选（109 份 precheck 报告合计）", 50, "候选"),
+           M("L6", "图片闸门拦截率C7", c7.get("n"), cand, "%",
+             "抽样预杀 / 候选；当前最大淘汰源", 50, "候选"),
+           M("L6", "价格闸门拦截率(B⑤)", b5.get("n"), cand, "%",
+             "来源价低于门槛 / 候选", 50, "候选")]
+    return out, dict(candidates=cand, passed=gh.get("passed"),
+                     reports=gh.get("reports"), generated=d.get("generated"))
+
+
 # ── 渲染 ────────────────────────────────────────────────────────────────────
 def build(cfg, prefer_run=""):
     l0m, l0c = l0(cfg)
@@ -567,20 +631,27 @@ def build(cfg, prefer_run=""):
     l2m, l2c = l2(cfg, l0c)
     l3m, l3c = l3(cfg)
     hm, hc = hir(cfg)
+    l4m, l4c = l4(cfg)
+    l5m, l5c = l5(cfg)
+    l6m, l6c = l6(cfg)
     return dict(generated=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                layers={"L0": l0m, "L1": l1m, "L2": l2m, "L3": l3m, "HIR": hm},
-                ctx=dict(l0=l0c, l1=l1c, l2=l2c, l3=l3c, hir=hc))
+                layers={"L0": l0m, "L1": l1m, "L2": l2m, "L3": l3m,
+                        "L4": l4m, "L5": l5m, "L6": l6m, "HIR": hm},
+                ctx=dict(l0=l0c, l1=l1c, l2=l2c, l3=l3c, l4=l4c, l5=l5c, l6=l6c, hir=hc))
 
 
 def render_md(rep, cfg):
     c = rep["ctx"]
-    L = ["# 效能指标报告（L0 交付 / L1 效率 / L2 质量 / L3 成本 / HIR 人机协作）", "",
+    L = ["# 效能指标报告（L0 交付 / L1 效率 / L2 质量 / L3 成本 / "
+         "L4 映射 / L5 对账 / L6 闸门 / HIR 人机协作）", "",
          "> 生成 %s｜口径单一来源 `config/metrics.yaml`｜"
          "纪律：每项带分母，无数据标 INSUFFICIENT_DATA，不清零不外推。" % rep["generated"], ""]
     names = {"L0": "L0 交付（能不能稳定交付）", "L1": "L1 效率（人效提了多少）",
              "L2": "L2 质量（快的同时有没有变糙）", "L3": "L3 成本（一遍铺货花多少钱）",
+             "L4": "L4 映射（类目建议准不准）", "L5": "L5 对账（有没有静默丢行）",
+             "L6": "L6 闸门（阈值拦的是不是真问题）",
              "HIR": "HIR 人机协作（人工还得插手多少次）"}
-    for k in ("L0", "L1", "L2", "L3", "HIR"):
+    for k in ("L0", "L1", "L2", "L3", "L4", "L5", "L6", "HIR"):
         L += ["## " + names[k], "", "| 指标 | 值 | 分子/分母 | n | 状态 | 口径/备注 |",
               "|---|---|---|---|---|---|"]
         for m in rep["layers"][k]:
