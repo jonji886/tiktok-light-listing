@@ -17,6 +17,10 @@ paths.timing_dir: erp_data/_run/timing
 paths.baseline: erp_data/baseline.csv
 paths.cost_ledger: erp_data/_run/cost.jsonl
 paths.rework: erp_data/rework.csv
+# P0/P1/P2 的原始数据由独立脚本落盘，metrics 只读（避免两份口径）
+paths.category_eval: erp_data/_run/category_eval.json
+paths.reconciliation: erp_data/_run/reconciliation.json
+paths.gate_health: erp_data/_run/gate_health.json
 
 # ── 样本与异常阈值 ─────────────────────────────────────────────────────────
 # 分母不足时标 SMALL_SAMPLE（不阻断，只降结论强度）
@@ -101,3 +105,13 @@ hir.min_samples: 3
 # 门禁 = 防退化底线，不是目标线。历史实测 92.5%（86/93，2026-11-30），留 2.5pt 余量；
 # 目标线 0.95 另记在 results-matrix，不写进门禁（否则历史数据永远 GATE-FAIL）。
 gate.publish_first_pass_rate: 0.90
+
+# ── 类目映射门禁（P0，2026-12-02）─────────────────────────────────────────
+# 错误映射率 = 给了建议且 ID 不符 / 全部样本。类目错放在 TikTok 是**违规**
+# （下架/扣信用分/限制上新），所以这条门禁比发布成功率更该硬。
+# 门禁 = 防退化底线（当前实测 4.2%，留 0.8pt 余量），不是目标线。
+# 目标线 1% 单列在 target.*，不写进门禁——否则永远 GATE-FAIL（同 L0 的写法）。
+gate.category_error_rate: 0.05
+target.category_error_rate: 0.01
+# 标注集最小样本：低于此数只报数不门禁（95 条现状，围裙占 62 条，样本偏斜见 eval 输出）
+gate.category_min_samples: 50

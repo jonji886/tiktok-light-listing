@@ -24,6 +24,11 @@ def load_terms():
     for r in csv.DictReader(lines):
         if not (r.get("src") or "").strip():
             continue
+        # 词表头部纪律「删改需在该行末加 # retired」此前只是文案、无代码执行——
+        # 12-03 实证：单字「款」标了 retired 仍被加载，评测 A02 安全弃权被破坏。
+        # 现在任何字段带 # retired 即整行跳过（行保留在文件里供追溯）。
+        if any("# retired" in str(v or "") for v in r.values()):
+            continue
         k = r["kind"]
         if k == "shape":
             shapes.append((r["src"], r["tgt"]))

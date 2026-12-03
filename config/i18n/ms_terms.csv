@@ -74,3 +74,67 @@ shape,龟背叶,Monstera,
 shape,好多喵,Bulu,841345881027供应商款名·语义存疑
 shape,秋名山,Saga,同上INFERRED
 attr,尺码,Saiz,ERP不译属性名·p50批补
+# ---- 2026-12-03 my20 批补词：B⑦ 42 个不可译值逐词修复（防尘罩规格/洗衣机罩款型/图案）----
+shape,立体衣服防尘罩,Penutup Habuk 3D,985791722997/915356019841·12-03
+shape,立体款半透明,3D Lutsinar,852608245213·12-03
+shape,立体款,3D,12-03
+shape,半透明,Lutsinar,12-03
+shape,短款,Pendek,12-03
+shape,小号,Kecil,12-03
+shape,中号,Sederhana,12-03
+shape,大号,Besar,12-03
+shape,加大,XL,12-03
+shape,侧面,Sisi,852608245213·12-03
+shape,正面,Depan,同上
+shape,高度,Tinggi,同上
+shape,翻盖式,Penutup Atas,644746729955·12-03
+shape,滚筒式,Muatan Hadapan,同上
+shape,上开门,Buka Atas,703712614811·12-03
+shape,前开门,Buka Depan,同上
+shape,上开口,Buka Atas,同上
+shape,侧开口,Buka Sisi,同上
+shape,前开口,Buka Depan,同上
+shape,波轮款,Muatan Atas,同上
+shape,滚筒款,Muatan Hadapan,同上
+shape,滚同款,Muatan Hadapan,供应商错别字·同上
+shape,公斤,kg,同上
+shape,款,Gaya,兜底款字·12-03 # retired 12-03 当日撤回：单字兜底使评测A02「粉色加大款」意外可译，破坏安全弃权语义（unsupported_modification_rate 0→0.18）；宁缺毋滥
+shape,可爱熊,Beruang Comel,819739953967·12-03
+shape,绿熊猫,Panda Hijau,同上
+shape,条纹鹿,Rusa Berjalur,同上
+shape,花环,Kalungan Bunga,同上
+shape,灰箭头,Anak Panah,734553007494·灰由color词表译
+shape,箭头,Anak Panah,12-03
+shape,波纹款,Beralun,同上
+shape,冰淇淋,Ais Krim,12-03
+shape,几何,Geometri,12-03
+shape,千鸟格,Houndstooth,12-03
+shape,叶子,Daun,12-03
+shape,大格窗,Kotak Besar,12-03
+shape,森林小兔,Arnab Hutan,12-03
+shape,熊之兔,Beruang Arnab,12-03·供应商款名INFERRED
+shape,牛牛,Lembu,12-03
+shape,玻璃瓶,Botol Kaca,12-03
+shape,秋日森林,Hutan Musim Luruh,12-03
+shape,米雏菊,Daisi Krim,12-03
+shape,蓝雏菊,Daisi Biru,12-03
+shape,雏菊,Daisi,12-03
+shape,绿横纹,Jalur Hijau,12-03
+shape,黄横纹,Jalur Kuning,12-03
+shape,横纹,Jalur,12-03
+shape,花海,Laut Bunga,12-03
+shape,趣味猫,Kucing Comel,12-03
+# ---- 2026-12-03 my20b 围裙波补词 ----
+color,卡其,Kaki,792013345429·12-03
+shape,圆点,Polka Dot,792013345429·12-03
+shape,坎肩,Tanpa Lengan,同上·无袖坎肩
+shape,梅花,Bunga Plum,1072783781034·12-03
+shape,吊带,Tali,同上
+shape,组合,Set,同上
+shape,随机,Rawak,同上
+shape,件,pcs,同上
+shape,默认项,Biasa,1072783781034 ERP默认占位值·12-03
+color,酒红,Merah Wain,1072783781034·12-03
+color,黑,Hitam,单字色·长词黑色已存在不冲突
+color,红,Merah,单字色·12-03
+color,咖,Coklat,单字色·12-03

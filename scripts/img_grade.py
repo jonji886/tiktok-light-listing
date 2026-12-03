@@ -50,6 +50,9 @@ except ImportError:
 
 
 def dl(url, path):
+    # 12-03 修：ip_risk/image_review 传 str 路径 → 'str' object has no attribute 'exists'
+    # （20261203_my20 批 IP 复核拼图崩溃实证）。统一收 str/Path。
+    path = Path(path)
     if path.exists() and path.stat().st_size > 2000:
         return True
     try:
