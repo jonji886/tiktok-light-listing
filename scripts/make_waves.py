@@ -260,8 +260,17 @@ def main():
     by_kw = {}
     stats = {"in": 0, "dup": 0, "moq": 0, "price": 0, "redline": 0,
              "dead": 0, "nofield": 0, "out": 0}
+    seed_fn = {}   # P1-4：每个回包文件的 seed 与消费/入波计数（自动进 seed_stats）
     for fn, kind in files:
         prods, shape = iter_products(fn)
+        fn_in = fn_out = 0
+        seed_fn[fn] = [None, 0, 0]
+        try:
+            with open(fn, encoding="utf-8") as _fh:
+                _meta = json.load(_fh)
+            seed_fn[fn][0] = _meta.get("seed") or ""
+        except Exception:
+            pass
         for p in prods:
             if kind == "raw" or shape == "raw":
                 p = _coerce_fields(p)
@@ -269,6 +278,7 @@ def main():
                     stats["nofield"] += 1
                     continue
             stats["in"] += 1
+            fn_in += 1
             oid = str(p["offerId"])
             if oid in used:
                 stats["dup"] += 1
@@ -296,7 +306,21 @@ def main():
                 offer_id=oid, consign_price=cp, image_url=p["imageUrl"],
                 title=p["title"], kw=kw, ship_city="", qty_begin=qb, price_low=cp))
             stats["out"] += 1
+            fn_out += 1
             used.add(oid)
+        seed_fn[fn][1] = fn_in
+        seed_fn[fn][2] = fn_out
+
+    # P1-4 自动入账（2026-12-03）：seed→(consumed, waves_out) 写 seed_stats.csv，
+    # 过闸数由 driver 跑完后 `seed_ledger.py record --passed n` 回填。
+    # 位置在"过滤后为空"return 之前——20 进 0 出的烂种子同样是关键信号。
+    # 口径注：waves_out = 过滤通过数，不含 --prefilter-images 的图脏剔除。
+    try:
+        import seed_ledger as SL
+        for seed, cin, cout in (v for v in seed_fn.values() if v[0]):
+            SL.auto_record(seed, consumed=cin, waves_out=cout)
+    except Exception as e:
+        print("[make_waves] (seed_stats 自动入账跳过: %s)" % e)
 
     if dead:
         print("[make_waves] ⚠ 黑名单拒收品类: %s（历史 sent/率：%s；--allow-dead 放行）"

@@ -67,9 +67,13 @@ KEYWORDS = "config/keywords/my.txt"
 DESCRIPTORS = ["comel", "wanita", "rumah", "tahan lasak", "kaliskanvas"]  # 组装标题的兜底词根
 
 
-def run(cmd, timeout=900, quiet=False):
+def run(cmd, timeout=900, quiet=False, env_extra=None):
     t0 = time.time()
-    p = subprocess.run([sys.executable] + cmd, cwd=ROOT,
+    env = None
+    if env_extra:
+        env = dict(os.environ)
+        env.update(env_extra)
+    p = subprocess.run([sys.executable] + cmd, cwd=ROOT, env=env,
                        capture_output=True, text=True, timeout=timeout)
     out = (p.stdout or "") + (p.stderr or "")
     if not quiet:
@@ -181,9 +185,13 @@ def cmd_main():
     ap.add_argument("--card-mode", choices=["strict", "attrs-warn", "off"], default="attrs-warn")
     ap.add_argument("--publish", action="store_true", help="过闸后真发布（默认止步闸门）")
     ap.add_argument("--auto-publish", dest="auto_publish", action="store_true",
-                    help="闸门全过且 ok_edit==target 时自动发布，并在同一次运行内完成"
+                    help="闸门全过且 ok_edit>=target 时自动发布，并在同一次运行内完成"
                          "发布→轮询→在售验证→backflow→publish_result.json（治 my10d "
-                         "双层人工等待 5.6min）。不满足前置条件仍止步报告，不会盲发。")
+                         "双层人工等待 5.6min）。2026-12-03 P0-2：前置从 ==target 放宽为"
+                         " >=target（分批续跑时 target 会分裂成多轮，== 永远不触发）。")
+    ap.add_argument("--publish-now", dest="publish_now", action="store_true",
+                    help="本批过闸>0 即发布，不等 target（治 20261203_my20 七次分批运行："
+                         "扩池凑 target 的等待让每轮已就绪草稿都多压 10min+）。三闸仍必须全过。")
     ap.add_argument("--allow-oids", default="", help="只处理点名的过闸品（凑不满target时的显式放行）")
     a = ap.parse_args()
 
@@ -194,6 +202,7 @@ def cmd_main():
 
     # ── Phase 1: 选品漏斗（预算闸）──
     passed = {}   # oid -> report ok entry
+    sample_killed = {}   # oid -> kw（P1-3：预杀名单，波次耗尽后自动全册复判）
     waves_used, cand_total = 0, 0
     if a.claimed:
         for oid in [x.strip() for x in a.claimed.split(",") if x.strip()]:
@@ -227,7 +236,32 @@ def cmd_main():
             for x in rep.get("ok", []):
                 x.setdefault("kw", rowmap.get(x["offer_id"], "?"))
                 passed.setdefault(x["offer_id"], x)
+            for x in rep.get("dropped", []):
+                if x.get("sample_kill"):
+                    sample_killed.setdefault(x["offer_id"], x.get("kw") or rowmap.get(x["offer_id"], "?"))
             print("[driver] %s → 过闸 %d（累计 %d）" % (os.path.basename(repf), len(rep.get("ok", [])), len(passed)))
+        # ── Phase 1.5（2026-12-03 P1-3）：抽样预杀品自动全册复判一轮 ──
+        # 误杀率账（my20）：n=8 预杀 13 品，人工全册复判救回 4 品（~31%）。
+        # 翻案从"靠人想起"改为流程内置：只对 SAMPLE_KILL 名单重跑（认领/OCR 缓存
+        # 已热，成本 ≈ 尾部图 OCR），有货翻案继续进 edit 链，预算已花在刀刃上。
+        if sample_killed and len(passed) < a.target:
+            print("\n[driver] 抽样预杀 %d 品 → 全册复判一轮（PRE_SAMPLE=0，缓存复用）: %s"
+                  % (len(sample_killed), ",".join(sorted(sample_killed))))
+            rc, out = run(["scripts/precheck.py", "--ids", ",".join(sorted(sample_killed)),
+                           "--site", a.site, "--target", str(a.target - len(passed)),
+                           "--c-jobs", str(a.c_jobs), "--b2-batch"],
+                          timeout=3600, env_extra={"PRE_SAMPLE": "0"})
+            repf = sorted(glob.glob("erp_data/_run/precheck/*.json"))[-1]
+            try:
+                rep = json.load(open(repf, encoding="utf-8"))
+            except Exception:
+                rep = {"ok": []}
+            for x in rep.get("ok", []):
+                x.setdefault("kw", sample_killed.get(x["offer_id"], "?"))
+                passed.setdefault(x["offer_id"], x)
+            if rep.get("ok"):
+                print("[driver] 复判翻案 %d 品（累计过闸 %d）"
+                      % (len(rep["ok"]), len(passed)))
     if a.allow_oids:
         allow = set(x.strip() for x in a.allow_oids.split(","))
         passed = {k: v for k, v in passed.items() if k in allow}
@@ -461,12 +495,16 @@ def cmd_main():
             return 2
     print("[driver] ✓ 全部闸门通过 %d 品: %s" % (len(ok_edit), list(ok_edit)))
 
-    # ── Phase 4.5: auto-publish 前置闸（P0-1）──
-    do_pub = a.publish or (a.auto_publish and len(ok_edit) == a.target)
-    if a.auto_publish and not a.publish and len(ok_edit) != a.target:
-        print("[driver] ⚠ --auto-publish 未触发：过闸 %d ≠ target %d（前置条件不满足，"
-              "不盲发）。缺口 %s" % (len(ok_edit), a.target,
-              sorted(set(passed) - set(ok_edit))))
+    # ── Phase 4.5: auto-publish 前置闸（P0-1；P0-2 于 2026-12-03 修订）──
+    # == target 的死穴（20261203_my20 实证）：分批续跑时 target 分裂多轮，
+    # 单轮过闸永远 ≠ target，7 次运行只有 1 次触发，其余全走手动收账。
+    # 新语义：auto-publish 看 >=；publish-now 则过闸>0 即发（三闸已全过，
+    # 发布与否是批次节奏问题，不是质检问题）。
+    do_pub = a.publish or a.publish_now or (a.auto_publish and len(ok_edit) >= a.target)
+    if a.auto_publish and not do_pub:
+        print("[driver] ⚠ --auto-publish 未触发：过闸 %d < target %d。缺口 %s"
+              % (len(ok_edit), a.target,
+                 sorted(set(passed) - set(ok_edit))))
 
     # ── Phase 5: 发布 + 验证（do_pub 才执行；批量 blob 验证替代逐品 status）──
     result = {"run": a.run_tag, "target": a.target, "gated": list(ok_edit),
@@ -570,6 +608,28 @@ def cmd_main():
                   len(result["on_sale"]), len(result["fail"])))
     else:
         print("[driver] 未发布（缺 --publish / auto-publish 前置未满足）：草稿已就绪，人工抽检后单独发布")
+
+    # ── Phase 5.5: 批次 DoD（2026-12-03 P0-1）──
+    # 「在售」≠「完成」。157 款在售 7 天合计曝光 96 次的根因之一：driver 发完即散场，
+    # T+0 三件套 / T+2 入池体检没人接。这里只读判定 + 落盘待办，不改变发布退出码
+    # （发布成败与流量动作是两类事实，混在一个 rc 里会让 CI/编排误判）。
+    if result["on_sale"]:
+        rc_dod, out_dod = run(["scripts/backflow.py", "dod",
+                               "--ttl-ids", ",".join(result["on_sale"]), "--json"], quiet=True)
+        try:
+            dod = json.loads(out_dod[out_dod.index("{"):])
+        except (ValueError, json.JSONDecodeError):
+            dod = {"complete": False, "error": out_dod[-300:]}
+        result["dod"] = dod
+        with open("%s/dod_checklist.json" % run_dir, "w", encoding="utf-8") as f:
+            json.dump(dod, f, ensure_ascii=False, indent=1)
+        s = dod.get("summary", {})
+        print("[dod] 批次完成度 %s/%s（三件套缺 %s｜体检逾期 %s）→ %s/dod_checklist.json"
+              % (s.get("ok", "?"), s.get("total", "?"), s.get("traffic_gap", "?"),
+                 s.get("index_overdue", "?"), run_dir))
+        if not dod.get("complete"):
+            print("[dod] ⚠ 本批未达 DoD：在售只是第一步。24h 内做三件套并 backflow.py traffic 留痕，"
+                  "48h 后做入池体检并 backflow.py index 留痕；逾期项见 dod_checklist.json")
 
     with open("%s/publish_result.json" % run_dir, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)

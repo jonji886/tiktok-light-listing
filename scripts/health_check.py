@@ -420,6 +420,17 @@ def check_config():
     for f in ("config/pricing.yaml", "config/selection.yaml", "config/image_gate.yaml"):
         add(group, f, "PASS" if os.path.exists(os.path.join(ROOT, f)) else "FAIL", "")
 
+    # 闸门三断言（P0-1，2026-12-03）：调用面存在性 / 体积模板自洽 / 属性值可译率。
+    # 出处=20261203_my20 三个末端炸的 bug，秒级离线抓，不再烧认领配额。
+    try:
+        import gate_selfcheck
+        checks, failed = gate_selfcheck.run_all()
+        for c in checks:
+            add(group, "gate_selfcheck·" + c["name"], c["status"],
+                c["msg"] + ("；" + "；".join(c["details"][:2]) if c["details"] else ""))
+    except Exception as e:
+        add(group, "gate_selfcheck", "FAIL", "自检脚本异常: %r" % e)
+
     try:
         sys.path.insert(0, HERE)
         import select_gate  # noqa

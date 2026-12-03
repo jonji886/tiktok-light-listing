@@ -232,6 +232,23 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
    改在售商品走 `site_goods.py`；保存后**立刻回读是旧值**（ERP 有数分钟缓存），别过早判失败。
 3. **上下架接口未实测**：`itemBatchUpDownShelf` 只探明必填 `ops`/`list`，**禁止凭猜测调用**。
 
+
+## 可辩护性三件套（2026-12-02，P0/P1/P2，每批跑一次）
+
+「能自动发」不是优势，「发得对、发丢了能查、拦得准」才是。三个脚本都只读、不改业务：
+
+| 件 | 命令 | 回答什么 | 门禁 |
+|---|---|---|---|
+| **P0 类目映射评测** | `python3 scripts/build_category_gold.py && python3 scripts/category_eval.py --gate` | 类目表猜得准不准？95 条历史真值（ttl_detail 的 toCategoryId，非人工标注）：错误映射率 13.7% → **4.2%**，Top-1 84.2% → **94.1%** | 错误率 >5%（gate.category_error_rate）退出 1；表内 ID 不在类目树也退出 1（抓到过 皂盒→600678 不存在） |
+| **P1 批次进出对账** | `python3 scripts/reconciliation.py --run <批次>`（或 `--all`） | 每个差额必须点名到货源 ID + 原因桶；点不出来 = UNEXPLAINED = 静默丢行 | 有 UNEXPLAINED 退出 1。首跑就抓到真丢行：my10b 的 750277293130 过闸后无 edit 记录（正是 SKILL.md 记过「手工补 5min」的那次） |
+| **P2 画像与闸门健康** | `python3 scripts/profile_source.py --json erp_data/_run/gate_health.json` | 这批货长什么样？每个原因码拦了多少？ | 无门禁，只出依据。首跑：862 候选 → 221 过闸（25.6%），C⑦ 图片预杀占 40.3% 是最大淘汰源 |
+
+机制要点（别回退）：
+- **类目表已从「命中即定」改三态**：标题同时命中 ≥2 个类目 → 弃权（AMBIGUOUS），返回 None 让人工选——类目错放是**违规**（下架/扣信用分），猜错代价 >> 弃权代价。`suggest()` 旧接口兼容但弃权时给 (None, None, None)。`precheck` 把弃权写进 `category_status`/`category_candidates`/`category_note`，**不阻断**。
+- **对账分层**：①②③ 波次级（一个 driver 日志锚一份 precheck 报告），④ 批次级（平台状态只有一份）。没锚定报告的日志单列「未对账」，不刷假警报。`skipped_by_target` 是主动跳过，**必须进恒等式**，否则会把早停误判成丢行。
+- **画像先于阈值**：ATTRS_LT5 47/47 BLOCK 全部发布成功 = 阈值没被数据校准的教科书症状。P2 不改阈值，攒 3 批数据后由人拍板。
+- 指标进 `metrics.py` 的 L4/L5/L6 层，README 绑定点由 `doc_consistency.py` 管，手改数字会红。
+
 ## 工作流
 
 ### ⚡ 2026-11-25 流水线化改造（效率纪律，动手前先读）
@@ -1147,6 +1164,53 @@ python3 scripts/backflow.py traffic --ttl-id <id> \
 ```
 只勾 `true` 不记日期 = 自证不清，按未完成处理。`judge` 会把未完成项追加进 action
 （记录在 `erp_data/traffic_actions.csv`），不再只是文档里的一句话。
+
+**批次完成定义 DoD（2026-12-03 P0-1 改码）**：「在售」≠「完成」。
+诊断依据：157 款在售 × 11-25~12-01 窗口合计曝光仅 96 次（obs.jsonl 实算，单品最高 22），
+入池体检 0 次、三件套大面积逾期——driver 发完即散场是流量动作掉队的结构性根因。
+新口径：**批次完成 = 四路验证在售 + T+0 三件套留痕 + T+2 入池体检已做（或未到期）**。
+- `backflow.py dod [--ttl-ids a,b,c] [--json]`：退出码 0=达标 / 1=有缺口 / 2=无数据。
+- driver Phase 5.5 发布后自动对本批在售品跑 dod，落 `run_dir/dod_checklist.json` 并打印缺口；
+  **只警示不改发布退出码**（发布成败与流量动作是两类事实）。
+- 编排纪律：批次收尾必须处理 dod_checklist 缺口（24h 内三件套、48h 后体检），
+  未处理完不得开下一批新品——零单期「先提报现有品拿量 → 再铺新品」的代码化落点。
+- 回归：`tests/test_batch_dod.py` 9 项（含「只勾 true 不记日期不放行」「缺 publish_date 不冒充排期」）。
+
+**在售品单变量改标题 `ttl_edit --title-only`（2026-12-03 P0-2）**：
+普通 edit 会按当前 pricing.yaml 重算全部 SKU 价（实测 12.82→11.75），改标题实验混入价格变化就不是单变量。
+`--title-only --title "..."` 只改 title，其余字段原样保留；守卫=汉字拒/长度25-90/热搜词根≥3/同标题拒/竞品平台词拒。
+首个实验：20 款同标题围裙中取 5 款差异化（档案 `erp_data/_run/title_experiment_20261203.json`，
+对照组=其余 15 款不动；12-05 T+2 看方向、12-10 T+7 罗盘对比）。回归 `tests/test_title_only.py` 8 项。
+⚠ 改标题触发重收录，48h 内曝光可能先降后升；实验期间不要再动这 5 款的图/价。
+
+**批后效率复盘的五个落点（2026-12-03 P0/P1/P2 改码，my20 批 78.6min 实测账）**：
+串行流水线的总耗时 = 最慢环节 × 往返轮次 × 末端炸掉的 bug 修复时间。五条改动分别砍后两项：
+- **`gate_selfcheck.py`（P0-1）**：三条离线断言——调用面存在性（重构删函数当天红，
+  治 check_available 末端炸烧掉 26min）、体积模板自洽（超限且无 ⚠️注记 = FAIL，
+  防尘罩 2700>2400 同型）、属性值可译率 ≥85%（缺词在认领前暴露）。已接
+  `health_check --skip-net`（CI 第 3 步），**每批改 category_map/weight_by_category/ms_terms 后必跑**。
+  回归 `tests/test_gate_selfcheck.py`（含三条 bug 注入复现）。
+- **driver 发布前置（P0-2）**：`--auto-publish` 语义 `过闸==target` → **`>=target`**；
+  新增 **`--publish-now`**（三闸全过且过闸>0 即发）。旧语义在分批续跑下 7 次运行只触发
+  1 次（target 分裂），其余全走手动收账。分批扩池节奏（每轮 4-6 品到手就发）用 `--publish-now`。
+  回归 `tests/test_batch_publish_gate.py` 8 项（含 do_pub 表达式仿真）。
+- **C⑦ 预杀闭环（P1-3）**：抽样张数 `PRE_SAMPLE_N`（默认 **12**，n=8 误杀率实测 ~31%）；
+  预杀 reason 带 `SAMPLE_KILL ` 前缀进报告、dropped 带 `sample_kill` 字段；driver 波次耗尽
+  且过闸不足时**自动**对名单补一轮 `PRE_SAMPLE=0` 全册复判（judge_cache 命中免重 OCR）。
+  翻案不再依赖人工想起。
+- **种子质量库（P1-4）**：`seed_ledger.py build|suggest|record|top`。item 层回补
+  （offer→干净图数/走到哪步），seed 层记「种子图→候选→入波→过闸」漏斗；make_waves
+  组波时**自动**写 seed_stats.csv（含 20 进 0 出的烂种子，落账在空返回 return 之前）。
+  **开新图搜前先 `suggest --kw 品类` 按 yield 选种子**——图搜回品的图集风格/供应商
+  高度传染种子（my20 实证：高干净围裙种子过闸率 35%+，防尘罩种子同池全灭）。
+  回归 `tests/test_seed_ledger.py` 7 项（含 auto_record 假成功事故复现——首版
+  class body NameError 被 except 吞掉，教训：返回 True 必须查文件）。
+- **`.env` 自动加载 + 重复草稿（P2-5）**：erp_client import 时自动读仓库 `.env`
+  （shell 已有值优先、占位 `<` 值跳过——治两次忘 source 白烧 11min）；
+  `dedup_drafts.py` 扫采集箱同货源 ID 重复，**判定序=在售 > state 背书 > 人工**
+  （在售链接永不删，误删=断流量），默认报告模式。首跑清掉 24 条历史重复。
+  回归 `tests/test_env_dedup.py` 5 项。发布链路若再报「同一货源ID 出现 2 次」，
+  跑 `python3 scripts/dedup_drafts.py --apply`，不要手翻列表。
 
 判定规则（`selection.yaml` → `cadence`）：T+20 仍无曝光无转化 → 下架换品；有成交 → 进第二批放大的方向池。
 **履约率是链路信号不是选品信号**：延迟发货率上升 → 先换货代或转小批量备货（>30 单/日），不要靠继续换品掩盖。

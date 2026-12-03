@@ -26,6 +26,33 @@ TikTok 店铺 sellerId / 店铺名：从环境变量 `{TH,VN,MY}_SELLER_ID` / `{
 import argparse, csv, json, os, random, sys, time
 import urllib.request, urllib.error
 
+
+def _auto_load_env():
+    """P2-5（2026-12-03）：启动时自动读仓库根 .env（KEY=VALUE，# 注释）。
+    治的痛：my20 批两次忘 source .env → MY_SELLER_ID 读到占位符 '<MY_SELLER_ID>'，
+    claim 全线拒绝、白烧 ~11min 才定位。占位值（含 <）不覆盖已有 env。
+    已有环境变量优先（shell 显式 export > .env 文件），与 dotenv 惯例一致。"""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if not os.path.exists(p):
+        return 0
+    n = 0
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if not k or v.startswith("<"):
+                continue
+            if k not in os.environ:
+                os.environ[k] = v
+                n += 1
+    return n
+
+
+_AUTO_ENV = _auto_load_env()
+
 _DEFAULT_BASE = "https://erp.kuaidizs.cn"
 # .env.example 承诺 ERP_BASE_URL 可配；此前代码硬编码未读 env（2026-11-27 口径修复）。
 # 占位/示例值（含 example.com 或 <）回落默认域名，防止 .env 未填时全线断链。

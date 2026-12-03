@@ -344,11 +344,21 @@ def check_structure(st, used):
         reasons.append("B⑥ " + "；".join(why))
 
     # 建议类目（省掉每品手查类目树）
-    cid, cname, kw = CM.suggest(v2.get("title", ""), info["category_path"])
-    if cid:
-        okc, msg = CM.check_available(cid)
-        info["suggest_category"] = dict(id=cid, name=cname, matched=kw,
+    # 2026-12-02 P0：改成三态。**弃权不阻断**——类目可以在 edit 阶段人工选，
+    # 拦下来只是白烧一个候选；把歧义写进报告让人看清才是目的。
+    sug = CM.suggest_ex(v2.get("title", ""), info["category_path"])
+    info["category_status"] = sug["status"]
+    if sug["status"] == CM.HIT:
+        okc, msg = CM.check_available(sug["id"])
+        info["suggest_category"] = dict(id=sug["id"], name=sug["name"], matched=sug["matched"],
                                         available=okc, msg=msg)
+        if not okc:
+            info["category_note"] = "建议类目 %s 不可用：%s" % (sug["id"], msg)
+    elif sug["status"] == CM.AMBIGUOUS:
+        info["category_candidates"] = sug["candidates"]
+        info["category_note"] = sug["reason"]
+    else:
+        info["category_note"] = sug["reason"]
 
     # A② 主图指纹（detail 拿到实际 main 后复查；排除自己）
     oid = str(st.get("offer_id") or "")
@@ -374,17 +384,24 @@ def grade_all(st):
     rev = "erp_data/image_gate/%s/review.json" % ttl
     if not os.path.exists(rev):
         return None, ["C0 review.json 未生成"]
-    # P1-3 抽样早停（2026-11-26）：先判 main>sku>desc 前 8 张，干净 <5 → 预杀，
-    # 省一次全册 OCR（实测 ~38s/品）。本批 C⑦ 淘汰 16 品里 15 品整册干净 ≤4，
-    # 抽样信号区分度足够；抽样图已下载，全册模式直接吃缓存不重复下载。
-    # 关闭：env PRE_SAMPLE=0。
+    # P1-3 抽样早停（2026-11-26）：先判 main>sku>desc 前 n 张，干净 <5 → 预杀，
+    # 省一次全册 OCR（实测 ~38s/品）。
+    # 2026-12-03 P1-3 修订：n 从写死 8 改为 env PRE_SAMPLE_N（默认 12）——
+    # my20 实测 n=8 误杀率 ~31%（13 品预杀、人工全册复判救回 4 品），desc 尾部
+    # 藏干净图的品被前 8 张的 main/desc 头图脏字连坐。n=12 抽样成本 +几秒 OCR，
+    # 换掉大半误杀；同时预杀 reason 带 "SAMPLE_KILL " 前缀入报告 dropped，
+    # driver 据此**自动**补一轮 PRE_SAMPLE=0 全册复判（judge_cache 命中，
+    # 免重 OCR，只补判尾差），翻案不再依赖人工想起。
+    # 关闭抽样：env PRE_SAMPLE=0。
+    sample_n = int(os.environ.get("PRE_SAMPLE_N", "12"))
     if os.environ.get("PRE_SAMPLE", "1") != "0":
         with timing.span("precheck.C2a_sample", parent="precheck",
-                         offer_id=str(st.get("offer_id") or "")):
+                         offer_id=str(st.get("offer_id") or ""), n=sample_n):
             rc_s, out_s = run(["python3", "scripts/auto_verdict.py", "--review", rev,
-                               "--sample", "8", "--need", str(MIN_CLEAN_TOTAL)], timeout=420)
+                               "--sample", str(sample_n), "--need", str(MIN_CLEAN_TOTAL)], timeout=420)
         if rc_s == 5:
-            return None, ["C⑦ 抽样预杀（前8张干净<%d，全册大概率不过）" % MIN_CLEAN_TOTAL]
+            return None, ["SAMPLE_KILL C⑦ 抽样预杀（前%d张干净<%d，全册大概率不过）"
+                          % (sample_n, MIN_CLEAN_TOTAL)]
         if rc_s == 2:
             return None, ["C0 抽样下载失败>50%（网络/CDN问题），本波稍后重跑"]
     # C 通道分级（2026-11-26）：C 段需求是「凑够 5 张干净主图」，不是判完全册。
@@ -631,8 +648,12 @@ def main():
         for oid, st, info, review, whyC in cres:
             print("\n[%s] C 段结果" % oid)
             if whyC:
-                print("  ✗ C 段: " + "；".join(whyC))
-                report["dropped"].append(dict(offer_id=oid, stage="C", reasons=whyC, info=info))
+                print("  ✗ C 段: " + "；".join(x.replace("SAMPLE_KILL ", "") for x in whyC))
+                killed = any("SAMPLE_KILL" in x for x in whyC)
+                report["dropped"].append(dict(offer_id=oid, stage="C",
+                                              reasons=[x.replace("SAMPLE_KILL ", "") for x in whyC],
+                                              sample_kill=killed,
+                                              ttl_id=str(st.get("ttl_id") or ""), info=info))
                 continue
             with timing.span("precheck.C3_pick_mains", parent="precheck", offer_id=oid):
                 keep = [x for x in (review.get("images") or []) if x.get("verdict") == "L3_keep"]
