@@ -25,7 +25,7 @@ erp_upload.py — ERP 官方图片上传通道（getUploadPolicy + OSS 表单直
   - PIC：仅 image/jpeg|png，单文件 < 200MB（policy content-length-range 0–209715200）
   - key 必须以 dir 开头（policy starts-with 条件），文件名建议 时间戳_随机.扩展名，避免覆盖
 """
-import argparse, base64, hashlib, json, os, random, sys, time
+import argparse, hashlib, json, os, random, sys, time
 import urllib.request, urllib.error
 
 _DEFAULT_BASE = "https://erp.kuaidizs.cn"

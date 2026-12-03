@@ -61,7 +61,6 @@ sys.path.insert(0, HERE)
 
 from opportunity_intake import load_yaml, judge, CONFIG as INTAKE_CONFIG  # noqa: E402
 from pricing_calc import load_config as load_pricing                      # noqa: E402
-from selection_intake import city_from_location                           # noqa: E402
 
 ROOT = os.path.realpath(os.path.dirname(HERE))  # skill 目录常为 symlink，realpath 防 save_to 分裂（2026-11-24 实测分裂过一次）
 AIBUY = os.path.join(HERE, "aibuy_rank_client.py")

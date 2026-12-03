@@ -4,7 +4,6 @@
 （2026-11-27：原测试 import 未入库的一次性脚本 vn20_editor，干净克隆 CI 直接
 ImportError；纯函数已提取为 scripts/sku_identity.py，逻辑逐行一致。）
 """
-import copy
 import unittest
 
 import helpers  # noqa: F401  (挂 sys.path)

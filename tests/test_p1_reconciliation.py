@@ -9,10 +9,8 @@
   3. 日志常是多波累计（edit 数 > 本报告 ok 数），用加减法会永远不成立；
   4. 真的丢行必须被抓出来——my10b 的 750277293130 过闸了却没有 edit 记录。
 """
-import json
 import os
 import sys
-import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))

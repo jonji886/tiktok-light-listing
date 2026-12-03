@@ -8,10 +8,8 @@
         n 走 env PRE_SAMPLE_N；driver 有预杀名单→自动全册复判的 Phase 1.5。
 """
 import io
-import json
 import os
 import re
-import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))

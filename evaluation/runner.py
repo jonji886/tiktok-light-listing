@@ -34,7 +34,6 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, HERE)
 
-import agentlog  # noqa: E402
 import recovery_diagnose as rd  # noqa: E402
 import recovery_planner as rp  # noqa: E402
 import recovery_executor as rex  # noqa: E402

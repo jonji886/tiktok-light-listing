@@ -20,7 +20,6 @@ import sys
 import contextlib
 import tempfile
 import unittest
-import urllib.error
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))

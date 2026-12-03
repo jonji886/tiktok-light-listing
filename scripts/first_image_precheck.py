@@ -11,7 +11,7 @@
   → 多模态看 sheet 后回填：CLEAN=[offerId,...]（首图无中文无水印的），只对 CLEAN 做 collect。
 纯标准库+PIL（缺 PIL 时降级只下载不拼图）。
 """
-import argparse, json, os, sys, urllib.request
+import argparse, json, os, urllib.request
 try:
     from PIL import Image, ImageDraw
     HAS_PIL = True

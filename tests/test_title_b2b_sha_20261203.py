@@ -8,10 +8,8 @@
   ② MY 3 对在售品主图 sha 全同但 URL 不同（同图不同链）→ A② URL 指纹失明
      → pick_mains/make_waves 改按 content_sha256 跨品屏蔽。
 """
-import json
 import os
 import sys
-import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))

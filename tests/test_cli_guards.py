@@ -3,7 +3,6 @@
 
 这两项是 2026-11-13 审查的「止血」项，一旦被谁"顺手加回来"，测试立刻红。
 """
-import argparse
 import contextlib
 import io
 import unittest

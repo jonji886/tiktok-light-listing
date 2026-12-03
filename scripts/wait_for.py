@@ -16,11 +16,8 @@
 退出码：0 全部到终态且 success / 3 到终态但有失败（详情打印）/ 4 超时仍 processing / 2 参数错误
 """
 import argparse
-import csv
-import glob
 import json
 import os
-import re
 import sys
 import time
 

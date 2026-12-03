@@ -20,7 +20,6 @@ os.environ.setdefault("TT_TRACE_DIR", os.path.join(tempfile.gettempdir(), "tll_t
 
 import i18n  # noqa: E402
 import recovery_tools as rt  # noqa: E402
-import recovery_diagnose as rd  # noqa: E402
 
 
 def sku_attrs(pairs, seller="S1", qty=100):

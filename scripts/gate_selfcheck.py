@@ -37,7 +37,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "config"))
 
-import category_map as CM        # noqa: E402
+import category_map as CM        # noqa: E402, F401 (reason: check_call_surface 经 sys.modules["category_map"] 动态取模块——副作用 import，删了 KeyError)
 import weight_by_category as WT  # noqa: E402
 import ms_terms as MS            # noqa: E402
 
