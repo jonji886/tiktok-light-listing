@@ -225,6 +225,18 @@ def analyze_detail(detail, ttl_id, cfg, site_override="", strict=False):
         issues.append("TITLE_TOO_SHORT: 标题 %d 字符 < %d（官方口径：字符越多越容易被搜到）"
                       % (chars, cfg["title_min_chars"]))
 
+    # ── 1b. 标题 B2B/地理/促销词（2026-12-03，官方口径：禁止与产品特性无关描述）──
+    # 词表唯一出处 config/title_banned_words.txt（title_rules 加载）。
+    # 实测依据：TH 2 款自动翻译泄漏（ขายร้อน/ข้ามพรมแดน）；MY 首品 laris Amazon。
+    try:
+        import title_rules as _TR
+        _b2b = _TR.scan_pub(title)
+        if _b2b:
+            issues.append("TITLE_B2B: 标题含 B2B/地理/促销词 %s → 换标题（货源词不得进发布标题）"
+                          % "、".join(w for w, _ in _b2b[:6]))
+    except ImportError:
+        pass
+
     # ── 2. 标题热搜词根覆盖（≥3 个不同词根）+ 官方公式角色覆盖（词表带 role 才启用）──
     words, has_kw, kw_roles = load_keywords(site) if site else ([], False, None)
     hits, hit_words, hit_roles = 0, [], []

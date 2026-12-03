@@ -420,6 +420,11 @@ ERP 把 JWT 放在 `sessionStorage.qnquerystring`，接口鉴权头同名。
   其余 3 品原本就 0 副本 → 该字段语义是「本次不同步修改」，不是「删除副本」。
 - 平台侧详情备份在 `erp_data/_backup/2026-11-12_1404_before_relist/site_details/`。
 - 上/下架接口只探明必填 `ops` / `list`，取值与元素结构 `UNKNOWN`，本轮故意没调用。
+  **【2026-12-03 已破解并实测】**：`ops` = `UP_SHELF` / `DOWN_SHELF`（bundle 枚举坐实），
+  `list` = `[{numIid, sellerId, platform:"tiktok"}]`；单条+批量 13 品下架全部成功，
+  回读 `SELLER_DEACTIVATED/已下架`。CLI = `site_goods.py updown --ops ... --save --yes`。
+  同轮关键坑：**改在售品标题必须走 `updatePlatformItem`（site_goods update-title）；
+  `ttl_edit --title-only` 只改草稿不同步平台**（5 款对照 4h 后 0/5 同步，VERIFIED）。
 - 泰文文案由 AI 生成、未经母语者复核；**TikTok 后台两条提示是否消失 = `UNKNOWN`，需人工复核**。
 
 ## 十三、VN20 批次固化（2026-11-13）

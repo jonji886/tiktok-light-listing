@@ -1,0 +1,21 @@
+# ruff 静态检查配置（2026-12-03 接入，CI 第 0 步）。
+# 规则选型（第一性：本项目 100+ 纯标准库脚本，lint 只用来「抓真 bug、不制造噪声」）：
+#   E9   — 语法错误（编译都过不了的，必须挡）
+#   F821 — 未定义名（seed_ledger class-body NameError、fix_titles fb 未初始化那类事故）
+#   F601 — 字典重复键（prep_one「颜色随机」重复，后值静默覆盖前值）
+#   F811 — 重复定义/重复 import（image_gate 连写两遍 import os）
+#   F632/F706 — is/非、`return` 在 `finally` 等明确错误用法
+# 刻意**不启用** F401/E401/F541 等：
+#   F401(unused-import) 对本项目不可靠——大量 `import helpers # 挂 sys.path`、
+#   `import category_map as CM`（经 sys.modules 动态引用）是**故意的副作用 import**，
+#   ruff --fix 会把它们删掉直接弄崩 gate_selfcheck/health_check（实测踩坑，已回退）。
+#   E401/F541 属纯风格，存量在已提交代码里，改动只制造 diff 噪声、无 bug 价值。
+# mypy 明确不上：纯标准库 + dict 传参脚本群，类型标注投入产出比极低。
+[tool.ruff]
+include = ["scripts/**/*.py", "tests/**/*.py", "evaluation/**/*.py"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F632", "F706", "F811", "F821", "F601"]
+# 副作用 import 靠行内 `# noqa: F401` 精确豁免（不全局开 F401，故无需 ignore）。
+ignore = []

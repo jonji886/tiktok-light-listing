@@ -25,7 +25,6 @@ import csv
 import glob
 import json
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -70,7 +69,14 @@ def prefilter_images(by_kw, keep_dirty=False):
                     ocr_map[p] = G.ocr(Path(p))
                 except Exception:
                     pass
-    stats = {"clean": 0, "dirty": 0, "error": 0}
+    stats = {"clean": 0, "dirty": 0, "error": 0, "dup_sha": 0}
+    # 跨品/跨条主图字节指纹（2026-12-03）：图已下载 → 顺手算 sha256。
+    # 命中 used_main_shas（他人货源已占用同字节图）或本批内撞图 → 出池前就剔，
+    # 省一轮 B0 认领（实测 3 对在售重复全是「同图不同链」，URL 指纹拦不住）。
+    import hashlib
+    import main_sha_db as MSD
+    sha_db = MSD.load()
+    in_batch = set()
     for i, (_, r) in enumerate(items):
         p = paths.get(i)
         od = ocr_map.get(p) if p else None
@@ -83,14 +89,27 @@ def prefilter_images(by_kw, keep_dirty=False):
         cjk = [t for t in texts if G.CJK.search(t)]
         r["seen_text"] = " / ".join(cjk)[:200]
         r["image_probe"] = "dirty" if cjk else "clean"
+        try:
+            s = hashlib.sha256(open(p, "rb").read()).hexdigest()
+        except Exception:
+            s = ""
+        r["main_sha"] = s
+        if s and (s in in_batch or (sha_db.get(s) and sha_db[s] != str(r.get("offer_id")))):
+            r["image_probe"] = "dup_sha"
+            r["seen_text"] = ("同字节主图已占用 owner=%s" % sha_db.get(s, "本批"))[:200]
+            stats["dup_sha"] += 1
+            continue
+        if s:
+            in_batch.add(s)
         stats[r["image_probe"]] += 1
     if not keep_dirty:
         for kw in list(by_kw):
-            by_kw[kw] = [r for r in by_kw[kw] if r.get("image_probe") != "dirty"]
+            by_kw[kw] = [r for r in by_kw[kw]
+                         if r.get("image_probe") not in ("dirty", "dup_sha")]
             if not by_kw[kw]:
                 del by_kw[kw]
-    print("[prefilter] 主图本地OCR: 干净%d 图脏剔除%d 探针失败保留%d%s" %
-          (stats["clean"], stats["dirty"], stats["error"],
+    print("[prefilter] 主图本地OCR: 干净%d 图脏剔除%d 同图sha剔除%d 探针失败保留%d%s" %
+          (stats["clean"], stats["dirty"], stats["dup_sha"], stats["error"],
            "（--keep-dirty 已保留脏品）" if keep_dirty else ""))
     return stats
 

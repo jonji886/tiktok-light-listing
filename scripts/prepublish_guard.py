@@ -128,6 +128,16 @@ def check_one(tid, detail_path, list_rows, allow_short_desc=False, allow_few_mai
     # 1) 全 v2 递归扫汉字 —— 本轮唯一的发布失败根因在这里
     for p, text in cjk_paths(v2):
         issues.append(f"v2 含中文: {p} = {text}")
+    # 1a) 发布标题 B2B/地理/促销词终检（2026-12-03；词表=config/title_banned_words.txt）
+    # ttl_edit 已拦一次，这里兜底「绕过 ttl_edit 直接 ttl-save」的路径。
+    try:
+        import title_rules as _TR
+        _tb = _TR.scan_pub(str(v2.get("title") or d.get("title") or ""))
+        if _tb:
+            issues.append("TITLE_B2B: 标题含 B2B/地理/促销词 %s → 用 ttl_edit --title 换干净标题"
+                          % "、".join(w for w, _ in _tb[:6]))
+    except ImportError:
+        pass
     pa = v2.get("product_attributes") or []
     if pa:
         warns.append(f"product_attributes 非空({len(pa)}项)：平台曾因其中中文拒发 [12052250]，"

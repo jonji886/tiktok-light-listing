@@ -91,6 +91,10 @@ class TestQuadrants(unittest.TestCase):
             os.unlink(p)
 
     def test_real_repo_file_runs(self):
+        # backflow.csv 是运行时产物不入库（.gitignore），干净检出/CI 下不存在——
+        # 依赖真实数据的 smoke 用例在缺数据时 skip，不算失败（2026-12-03 CI 红根因之一）。
+        if not os.path.exists(ba.BACKFLOW):
+            self.skipTest("backflow.csv 未同步（运行时产物不入库），跳过真实数据 smoke")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = ba.main(["report", "--out", "-"])

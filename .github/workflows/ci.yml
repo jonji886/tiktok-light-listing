@@ -12,5 +12,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 离线检查（测试 + 定价自洽 + 契约自检）
+      - name: 安装 ruff
+        run: python -m pip install --quiet ruff
+      - name: 离线检查（lint + 测试 + 定价自洽 + 契约自检）
         run: bash scripts/ci_check.sh

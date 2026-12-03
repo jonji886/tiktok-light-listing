@@ -178,7 +178,8 @@ CLI 用 `prep_publish.py --images "<url1>,<url2>,..."`（数量必须与主图�
 |---|---|---|---|
 | 站点商品列表 | `/item/sysItem/queryPlatformItemListWithPage` | `{pageNo,pageSize}` | ✅ 实测。`data.list[]` 含 `numIid / outerId / sellerId / sellerNick / platform / platformItemSkuList`。**全平台混排**（实测 total=301，含 shopees），按 `platform=="tiktok"` 自行筛 |
 | 编辑详情 | `/item/item/queryPlatformItemDetail` | `{sellerId, platform:"tiktok", numIid}` | ✅ 实测。缺 `platform` →「平台不能为空」；缺 `sellerId` →「店铺id不能为空」。返回 `data.tiktokDetailInfo` |
-| 保存编辑 | `/item/item/updatePlatformItem` | `{sellerId, platform, numIid, tiktokDetailInfo:{...详情对象+改动字段}}` | ✅ 实测，两个坑见下 |
+| 保存编辑 | `/item/item/updatePlatformItem` | `{sellerId, platform, numIid, tiktokDetailInfo:{...详情对象+改动字段}}` | ✅ 实测，两个坑见下。⚠ 改**在售品标题**只能用这条（`site_goods.py update-title`）——`ttl_edit --title-only` 只改采集箱草稿、**不同步平台**（2026-12-03 VERIFIED：实验组 5 款草稿新标题 4h 后平台侧 0/5 同步） |
+| **批量上/下架** ✅ | POST | `/item/item/itemBatchUpDownShelf` | `{"list":[{"numIid":"1738...","sellerId":"<店铺id>","platform":"tiktok"}], "ops":"UP_SHELF"\|"DOWN_SHELF"}`。**契约来源**：2026-12-03 从前端包 `CrossShopeeSiteGoods.1b94bbfb.js` 模块 2585 `useBatchUpDownShelf` 逆向坐实（ops 枚举 `n["批量上架"]="UP_SHELF", n["批量下架"]="DOWN_SHELF"`），并当日**单条+批量实测**：13/13 成功，detail 回读 `SELLER_DEACTIVATED/已下架`。异步：响应 `data.cacheKey` → `POST /item/async/getProgress {asyncCode}` → `data.result.dataList[{numIid,isSuccess,errorMessage}]`。CLI: `site_goods.py updown`（下架须 `--save --yes`） |
 | 操作日志 | `/item/getPlatItemOperateLog` | `{pageNo,pageSize,numIid,viewType:1,logOperateTypeList:[8]}` | ✅ 实测。`logOperateType:8` = 编辑商品信息，`enableStatus:1` |
 | 批量上/下架 | `/item/item/itemBatchUpDownShelf` | `{ops, list, ...}` | ⚠️ 路径由主包 API 定义确认，**body 未完整实测**：缺 `ops` →「ops is null」；缺/错 `list` →「list is empty」。`ops` 取值与 `list` 元素结构 = `UNKNOWN`，**禁止凭猜测调用** |
 
@@ -212,7 +213,7 @@ CLI 用 `prep_publish.py --images "<url1>,<url2>,..."`（数量必须与主图�
 前端已升到 **`erp/1.5.1`**（旧笔记 `erpg/0.0.66` 已过时）。
 chunk 文件名解析：主包 `app.<hash>.js` 的 `jsonpScriptSrc` 里有两张表——
 `({0:"SettlementSetting",...}[a]||a)` 给名字、`{0:"4ba86a77",...}[a]` 给 hash，拼成 `js/<name>.<hash>.js`。
-站点商品页相关分包：`CrossShopeeSiteGoods.*.js`（列表 / 批量操作）、
+站点商品页相关分包：`CrossShopeeSiteGoods.*.js`（列表 / 批量操作 / `useBatchUpDownShelf`=模块 2585）、
 `CrossPlatformGoods.*.js`（编辑弹窗 + 保存逻辑）。文件是 gzip，先 `gunzip -c`。
 
 ---

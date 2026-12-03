@@ -172,10 +172,43 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
 - 公网图必须回读核验：`verify_public_images.py` 逐张下载比对 SHA-256/像素，错配短链不得进 payload。
 
 **图片与变体**
+- 跨品重复主图按 **content_sha256（字节指纹）** 屏蔽，不按 URL——同款不同供应商复用同图时
+  URL 不同字节相同，A② URL 指纹失明（2026-12-03 实测 MY 3 对在售品 5 图全同、URL 分属两个供应商）。
+  三道前置：① `make_waves.py --prefilter-images` 出池前算种子主图 sha 撞库即剔（省一轮 B0）；
+  ② `precheck.py` C⑦ `pick_mains(oid, sha_db)` 挑图时剔除他人已占 sha，剔完 <5 张=弃品换货源；
+  ③ 过闸登记 `erp_data/used_main_shas.json`（`main_sha_db.py bootstrap` 已从 199 品历史 mains.txt
+  重建；`audit` 子命令出存量重复报告——实测 19 组货源对、16 组双方均在 MY 在售。
+  **【2026-12-03 已治理】**用户拍板「每对下架其一」：按连通分量（11 个）保留发布时间最早款，
+  `site_goods.py updown --ops DOWN_SHELF --save --yes` 下架 13 款，逐品 detail 回读
+  `SELLER_DEACTIVATED` VERIFIED；保留 11 款全部仍 ACTIVATE；两指纹库已清除下架品条目
+  （ghost 会挡未来新品）。下架前逐品 detail 备份在 `erp_data/_backup/*_before_updown/`，
+  回滚 = updown --ops UP_SHELF。实验组 709139022161 恰为保留方，未破坏 12-03 标题实验。
 - 删详情图前先读图：重量/尺寸红线数据常藏在「包装信息」图里，多模态判定顺带抄参数表，别只填 verdict。
 - 变体缺主图 `[12052522]`：变体图在 `skus[].sales_attributes[0].sku_img.uri`；删图前先算好每个变体的替代图，用 `ttl_edit --sku-img-seq` 一次补齐；apply 删空时主图轮换补位。
 - `mains.txt` 先出 contact sheet 目视剔除带中文的图，再写清单；首图含中文只软标不硬杀（可擦字救回）。
 - 主图凑不足 5 张：state 写 `allow_few_mains=true` + 原因，降级留痕，**禁止靠脏图凑数**；T+7 看曝光再补图换源。
+
+**标题与文案**
+- 发布标题禁用 B2B/地理/促销词（义乌/批发/工厂/跨境/热销/hot sale/yiwu/borong/ขายร้อน…），
+  词表唯一出处 `config/title_banned_words.txt`，判定唯一函数 `scripts/title_rules.py`
+  （precheck A⑥ 预警 / batch_listing 产题自检 / ttl_edit --title 与自动翻译终检 /
+  listing_quality_gate TITLE_B2B / report_ready_check 第三类 / fix_titles.py 存量治理）。
+  依据（2026-12-03 实测 VERIFIED）：TH 2 款在售标题被 ERP 自动翻译带出 ขายร้อน/ข้ามพรมแดน——
+  **货源标题含 B2B 词的品禁止走自动翻译路径，edit 必须显式 --title**（A⑥ 预警会点名）。
+  ⚠ murah 是官方 VERIFIED 热搜词根，**不是**禁词（与词根覆盖闸冲突，已裁决排除）。
+- 中文「义乌」出现在发布记录页=1688 货源标题列，属正常展示；判定泄漏看的是平台侧标题
+  （`site_goods.py list --out` 快照 + `fix_titles.py audit`）。
+- **标题超长规则（2026-12-03 用户拍板固化）**：清洗/生成后仍 >90 字符的标题**禁止截断**
+  （截断出半截词），一律 **AI 总结**成合规短标题：`fix_titles.py plan` 内置——
+  llm_client（.env 的 DASHSCOPE_API_KEY 自动桥百炼 qwen-plus）+ 商品事实（1688 原标题）
+  + 站点词根表约束 + 一轮带拒因重试；候选必过确定性四重校验（scan_pub 无命中/无汉字/
+  25-90 字符/词根≥3），不合格即转人工不放水。
+- **⚠ 改「在售品」标题必须走平台侧接口（2026-12-03 VERIFIED 关键坑）**：
+  `ttl_edit --title-only --save` **只改采集箱草稿，不同步到平台在售标题**——
+  当日实验组 5 款 14:06 提交、18:14 快照 0/5 同步（独立接口回读坐实）。
+  对在售品生效的通路 = `site_goods.py update-title --num-iid --seller --title --save`
+  （updatePlatformItem 同款：删 replicatedProducts、回读有数分钟缓存延迟勿判失败）。
+  两全做法：平台侧 update-title + 草稿侧 ttl_edit --title-only 各提交一次。
 
 **SKU 与定价**
 - 重复 `seller_sku` 用 `--sku-map-seq` / `--sku-code-seq`（`prep_one.py` 自动产出，重复组 `-2/-3` 后缀），否则 dict 互相覆盖只剩 1 条。

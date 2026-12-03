@@ -27,7 +27,9 @@
   ⚠️ ERP 详情接口有数分钟缓存：--save 后立刻回读常仍是旧值（实测数分钟后才显示新描述），
      别过早判失败；平台侧是否同步仍需回 TikTok 后台人工复核。
 
-未实现上/下架：/item/item/itemBatchUpDownShelf 的 ops 取值未实测，禁止猜测调用。
+上/下架（2026-12-03 契约坐实，ops=UP_SHELF/DOWN_SHELF 从前端包逆向 VERIFIED）：
+  python3 scripts/site_goods.py updown --num-iid <id> --ops DOWN_SHELF --seller <shopId>
+  默认 dry-run；--save 提交；下架须再加 --yes。详见 cmd_updown 注释与 tiktok-api.md。
 """
 import argparse
 import copy
@@ -176,6 +178,134 @@ def cmd_log(a):
     for x in rows:
         print(f"  {x.get('gmtCreated')} type={x.get('logOperateType')} "
               f"enable={x.get('enableStatus')} by={x.get('operateName')} content={x.get('content')}")
+
+
+# ────────────── 上/下架（2026-12-03 逆向坐实，此前"ops 未实测"结论作废）──────────────
+# 契约来源（VERIFIED，前端包 erp/1.5.1 CrossShopeeSiteGoods.1b94bbfb.js 模块 2585
+# useBatchUpDownShelf + app.js API 总表）：
+#   POST /item/item/itemBatchUpDownShelf
+#     body = {"list":[{"numIid":..,"sellerId":..,"platform":"tiktok"}], "ops":"UP_SHELF"|"DOWN_SHELF"}
+#     ops 枚举：批量上架="UP_SHELF"，批量下架="DOWN_SHELF"（bundle 内 n["批量上架"]="UP_SHELF" 坐实）
+#   异步回执：响应 data.cacheKey → POST /item/async/getProgress {"asyncCode":cacheKey}
+#     progress>=100 或 success → data.result.dataList[{numIid,isSuccess,errorMessage}]
+# 写操作纪律：默认 dry-run；--save 才提交；提交前逐品 detail 落盘备份；
+#   下架是破坏性可见操作，--save DOWN_SHELF 必须配 --yes（防手滑）。
+UPSHELF = "UP_SHELF"
+DOWNSHELF = "DOWN_SHELF"
+
+
+def shelf_progress(cache_key, timeout=60.0):
+    t0 = time.time()
+    last = None
+    while time.time() - t0 < timeout:
+        r = post("/item/async/getProgress", {"asyncCode": cache_key})
+        last = r
+        d = r.get("data") or {}
+        if int(d.get("progress") or 0) >= 100 or d.get("success"):
+            return d
+        time.sleep(2)
+    return (last or {}).get("data") or {}
+
+
+def cmd_update_title(a):
+    """改**在售品**平台标题（2026-12-03 实证必要：ttl_edit --title-only 只改采集箱
+    草稿，平台标题不同步——当日实验组 5 款提交 4h 后快照仍旧题，VERIFIED）。
+    路径 = queryPlatformItemDetail → 改 tiktokDetailInfo.title → updatePlatformItem
+    （与 update-desc 同接口同纪律：删 replicatedProducts、写后等数分钟回读）。
+    守卫：汉字零容忍 + title_rules B2B 词 + 长度 25-90（与 ttl_edit 同口径，import 同源）。
+    """
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+        import title_rules as TR
+        if re.search(r"[\u4e00-\u9fff]", a.title):
+            sys.exit("[site] TITLE_CJK: 含汉字，拒绝")
+        hits = TR.scan_pub(a.title)
+        if hits:
+            sys.exit("[site] TITLE_B2B: 含 B2B/地理/促销词 %s（config/title_banned_words.txt）"
+                     % [w for w, _ in hits])
+    except ImportError:
+        pass
+    if not 25 <= len(a.title.strip()) <= 90:
+        print("[site] ⚠ 标题长度 %d 不在 25-90 建议区间（ttl_edit 同口径），仍继续" % len(a.title.strip()))
+    r, d = get_detail(a.num_iid, a.seller)
+    old = d.get("title") or ""
+    if old == a.title.strip():
+        print("[site] 新旧标题相同，无需提交")
+        return
+    body_d = copy.deepcopy(d)
+    body_d.pop("replicatedProducts", None)
+    body_d.pop("multiCountrySkuSalesConfig", None)
+    body_d["title"] = a.title.strip()
+    body = {"sellerId": str(a.seller), "platform": "tiktok",
+            "numIid": str(a.num_iid), "tiktokDetailInfo": body_d}
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False, indent=2))
+        print("[site] body → %s" % a.out)
+    print("[site] 旧: %s" % old[:70])
+    print("[site] 新: %s" % a.title.strip()[:70])
+    if not a.save:
+        print("[site] dry-run：未提交。确认后加 --save")
+        return
+    res = post("/item/item/updatePlatformItem", body)
+    print("[site] 保存响应: %s" % json.dumps(res, ensure_ascii=False)[:300])
+    if not a.no_verify:
+        # 只验平台侧标题回读（缓存延迟按 pitfalls 12.3 数分钟，verify-wait 默认 0=先读一次）
+        time.sleep(max(0, a.verify_wait))
+        _r2, d2 = get_detail(a.num_iid, a.seller)
+        print("[site] 回读: %s → %s" % (d2.get("productStatus"), str(d2.get("title"))[:70]))
+        if (d2.get("title") or "") != a.title.strip():
+            print("[site] ⚠ 回读仍是旧值——ERP 缓存延迟（pitfalls 12.3：数分钟后重查，勿判失败）")
+
+
+def cmd_updown(a):
+    ops = a.ops
+    items = []
+    for x in (a.num_iid.split(",") if a.num_iid else []):
+        x = x.strip()
+        if x:
+            items.append({"numIid": x, "sellerId": str(a.seller), "platform": "tiktok"})
+    if not items:
+        sys.exit("[site] --num-iid 必填（逗号分隔）")
+    body = {"list": items, "ops": ops}
+    print("[site] %s %d 款：%s" % ("下架" if ops == DOWNSHELF else "上架",
+                                   len(items), ",".join(i["numIid"] for i in items)))
+    if a.out:
+        os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+        open(a.out, "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False, indent=1))
+        print("[site] body → %s" % a.out)
+    if not a.save:
+        print("[site] dry-run：未提交。确认后加 --save%s" % (" --yes" if ops == DOWNSHELF else ""))
+        return
+    if ops == DOWNSHELF and not a.yes:
+        sys.exit("[site] 下架为破坏性操作，--save DOWN_SHELF 必须配 --yes 二次确认")
+    # 备份先行（update-desc 同款纪律）：下架前逐品 detail 落盘，可据此回滚上架
+    bk = os.path.join("erp_data", "_backup", time.strftime("%Y%m%d_%H%M") + "_before_updown")
+    os.makedirs(bk, exist_ok=True)
+    for i in items:
+        try:
+            r, _d = get_detail(i["numIid"], a.seller)
+            open(os.path.join(bk, "site_detail_%s.json" % i["numIid"]), "w",
+                 encoding="utf-8").write(json.dumps(r, ensure_ascii=False, indent=1))
+        except SystemExit as e:
+            print("[site] ⚠ 备份失败 %s: %s（继续，但回滚依据缺失）" % (i["numIid"], e))
+    res = post("/item/item/itemBatchUpDownShelf", body)
+    print("[site] 提交响应: %s" % json.dumps(res, ensure_ascii=False)[:300])
+    if res.get("success") is False:
+        sys.exit("[site] 提交被拒: %s" % res.get("errorMessage"))
+    cache_key = (res.get("data") or {}).get("cacheKey") if isinstance(res.get("data"), dict) else res.get("data")
+    if not cache_key:
+        print("[site] ⚠ 无 cacheKey，无法轮询进度——按缓存延迟纪律，稍后用 detail 回读核验")
+        return
+    d = shelf_progress(str(cache_key))
+    result = d.get("result") or {}
+    dl = result.get("dataList") or []
+    ok_n = sum(1 for x in dl if x.get("isSuccess"))
+    print("[site] 进度 progress=%s 成功 %d/%d" % (d.get("progress"), ok_n, len(dl) or len(items)))
+    for x in dl:
+        if not x.get("isSuccess"):
+            print("  ✗ %s: %s" % (x.get("numIid"), x.get("errorMessage")))
+    if not dl:
+        print("[site] （dataList 空 = 全成功或回执未含明细，回读核验为准）")
 
 
 def cmd_update_desc(a):
@@ -372,16 +502,34 @@ def main():
     p.add_argument("--out", help="把 body 落盘")
     p.add_argument("--save", action="store_true")
 
+    p = sub.add_parser("update-title", help="改**在售品平台标题**（草稿 edit 不同步平台，2026-12-03 实证）")
+    p.add_argument("--num-iid", required=True)
+    p.add_argument("--title", required=True, help="当地语/英文新标题")
+    p.add_argument("--seller", default=DEFAULT_SELLER)
+    p.add_argument("--out", help="把 body 落盘")
+    p.add_argument("--save", action="store_true")
+    p.add_argument("--no-verify", dest="no_verify", action="store_true")
+    p.add_argument("--verify-wait", dest="verify_wait", type=float, default=0)
+
     p = sub.add_parser("status", help="判平台侧是否在售（logs→platformItemId→productStatus）")
     p.add_argument("--offer", required=True, help="1688 货源 ID")
     p.add_argument("--seller", default=None, help="缺省取日志里的 shopId")
     p.add_argument("--out", help="把判定结果落盘 JSON")
 
+    p = sub.add_parser("updown", help="批量上/下架在售品（默认 dry-run，2026-12-03 契约坐实）")
+    p.add_argument("--num-iid", required=True, help="TikTok 商品 ID（逗号分隔）")
+    p.add_argument("--ops", choices=[UPSHELF, DOWNSHELF], required=True)
+    p.add_argument("--seller", default=DEFAULT_SELLER)
+    p.add_argument("--out", help="把 body 落盘")
+    p.add_argument("--save", action="store_true", help="真正提交")
+    p.add_argument("--yes", action="store_true", help="下架二次确认（DOWN_SHELF + --save 必需）")
+
     a = ap.parse_args()
     if a.cmd == "status":
         sys.exit(cmd_status(a))
     {"list": cmd_list, "detail": cmd_detail, "log": cmd_log,
-     "update-desc": cmd_update_desc, "update-images": cmd_update_images}[a.cmd](a)
+     "update-desc": cmd_update_desc, "update-images": cmd_update_images,
+     "update-title": cmd_update_title, "updown": cmd_updown}[a.cmd](a)
 
 
 if __name__ == "__main__":

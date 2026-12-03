@@ -47,7 +47,7 @@ def load_banned():
 
 
 def check_title(title, banned):
-    """→ 违规列表（空=可提报）。两类：竞品平台词 / 汉字。"""
+    """→ 违规列表（空=可提报）。三类：竞品平台词 / 汉字 / B2B 地理促销词。"""
     hits = []
     norm = re.sub(r"[^a-z]", "", (title or "").lower())
     for w in banned:
@@ -57,6 +57,12 @@ def check_title(title, banned):
     if CJK.search(title or ""):
         cjk = "".join(CJK.findall(title))[:12]
         hits.append("CJK_RESIDUE:%s" % cjk)
+    try:
+        import title_rules as _TR
+        for w, _ in _TR.scan_pub(title or ""):
+            hits.append("B2B_WORD:%s" % w)
+    except ImportError:
+        pass
     return hits
 
 

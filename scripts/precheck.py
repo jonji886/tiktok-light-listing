@@ -48,7 +48,9 @@ import category_map as CM            # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import timing                        # noqa: E402  耗时账本（scripts/timing.py）
-from ms_terms import check_sku_selectable  # noqa: E402  D3：与 batch_listing+ttl_edit 同口径
+from ms_terms import check_sku_selectable  # noqa: E402  (reason: D3——与 batch_listing+ttl_edit 同口径)
+import main_sha_db                   # noqa: E402  跨品主图字节指纹（2026-12-03 重复主图屏蔽）
+import title_rules                   # noqa: E402  货源标题 B2B 词预警（2026-12-03）
 
 USED_DB = "erp_data/used_main_images.json"
 MIN_CLEAN_TOTAL = 5      # 整册干净图下限
@@ -105,6 +107,12 @@ def precheck_pool(row, used):
     img = (row.get("image_url") or "").strip()
     if img and img in used:
         reasons.append("A② 主图已用过（offerId=%s），重复铺货风险" % used[img])
+    # A⑥（2026-12-03）：原标题素材预警——货源中文标题带 B2B/地理词（义乌/批发/工厂…）
+    # 不阻断（1688 侧合法），但走「原标题重建/自动翻译」路径时这些词会漏进发布标题
+    # （TH 实测 ขายร้อน/ข้ามพรมแดน 泄漏）。预警 = 该品 edit 必须显式 --title，禁走自动翻译。
+    _b2bzh = title_rules.scan_source_zh(row.get("title") or "")
+    if _b2bzh:
+        row["b2b_source_words"] = ",".join(_b2bzh)
     return (not reasons), reasons
 
 
@@ -429,16 +437,29 @@ def grade_all(st):
     return rev_d, []
 
 
-def pick_mains(review, n=5):
-    """main > sku > desc，按 content_sha256 去重，返回 (urls, detail)。"""
+def pick_mains(review, n=5, oid=None, sha_db=None):
+    """main > sku > desc，按 content_sha256 去重，返回 (urls, detail)。
+
+    2026-12-03 跨品 sha 屏蔽：同款不同供应商常复用同一张图（URL 不同、字节相同），
+    A② URL 指纹对这种「同图不同链」失明（MY 实测 3 对在售品 5 图全同）。
+    传入 oid+sha_db 时：剔除 sha 已被**其他货源**占用的候选；剔完不足 n 张
+    由调用方按 C⑦ 弃品处理（换货源）。过闸后调用 register 登记本品 sha。
+    """
     imgs = review.get("images") or []
     bucket = {"main": [], "sku": [], "desc": []}
     seen = set()
+    blocked = 0
+    url2sha = {}
     for im in imgs:
         if im.get("verdict") != "L3_keep":
             continue
         sha = im.get("content_sha256") or ""
+        if sha:
+            url2sha[im["url"]] = sha
         if sha and sha in seen:
+            continue
+        if sha and oid is not None and sha_db is not None and sha_db.get(sha) and sha_db[sha] != str(oid):
+            blocked += 1
             continue
         ch = (im.get("channels") or ["desc"])[0]
         ch = ch if ch in bucket else "desc"
@@ -450,7 +471,7 @@ def pick_mains(review, n=5):
         for u in bucket[ch]:
             if len(pick) < n:
                 pick.append(u)
-    return pick, {k: len(v) for k, v in bucket.items()}
+    return pick, {k: len(v) for k, v in bucket.items()}, blocked, url2sha
 
 
 # ────────────────────────── 主流程 ──────────────────────────
@@ -511,6 +532,7 @@ def main():
         rows = rows[:args.max]
 
     used = load_used()
+    sha_db = main_sha_db.load()   # 跨品主图字节指纹（C⑦ 屏蔽 + 过闸登记）
     report = dict(batch=time.strftime("%Y%m%d_%H%M"), site=args.site,
                   total=len(rows), ok=[], dropped=[], started=time.time())
     # 子进程（publish_one/ttl_edit/image_gate）继承 parent，账本里自动挂到 precheck 下
@@ -562,6 +584,11 @@ def main():
                 print("  ✗ A 段: " + "；".join(whyA))
                 report["dropped"].append(dict(offer_id=oid, stage="A", reasons=whyA))
                 continue
+            if row.get("b2b_source_words"):
+                print("  ⚠ A⑥ 货源标题含 B2B/地理词[%s] → edit 必须显式 --title，禁走自动翻译"
+                      % row["b2b_source_words"])
+                report.setdefault("b2b_title_warn", []).append(
+                    dict(offer_id=oid, words=row["b2b_source_words"]))
             if args.no_collect:
                 print("  ✓ A 段通过（未采集）")
                 report["ok"].append(dict(offer_id=oid, stage="A_only",
@@ -657,11 +684,15 @@ def main():
                 continue
             with timing.span("precheck.C3_pick_mains", parent="precheck", offer_id=oid):
                 keep = [x for x in (review.get("images") or []) if x.get("verdict") == "L3_keep"]
-                pick, dist = pick_mains(review, 5)
+                pick, dist, blocked, url2sha = pick_mains(review, 5, oid=oid, sha_db=sha_db)
             info["clean_total"] = len(keep)
             info["clean_by_channel"] = dist
+            if blocked:
+                info["sha_blocked"] = blocked
             if len(pick) < 5:
-                why = ["C⑦ 整册干净图仅 %d 张（需 ≥%d）" % (len(pick), MIN_CLEAN_TOTAL)]
+                extra = "，其中 %d 张因跨品同图被屏蔽" % blocked if blocked else ""
+                why = ["C⑦ 整册可用干净图仅 %d 张（需 ≥%d%s）——同图不同链的重复图已屏蔽，换货源"
+                       % (len(pick), MIN_CLEAN_TOTAL, extra)]
                 print("  ✗ " + why[0])
                 report["dropped"].append(dict(offer_id=oid, stage="C", reasons=why, info=info))
                 continue
@@ -672,8 +703,10 @@ def main():
             mp = os.path.join(edit_dir, "mains.txt")
             open(mp, "w", encoding="utf-8").write("\n".join(pick) + "\n")
             add_used(used, pick, oid)
-            print("  ✓ C 段: 整册干净 %d 张 %s → mains.txt 已生成（5 张）"
-                  % (len(keep), dist))
+            # 登记本品主图字节 sha（跨品重复屏蔽的写入侧；下次别的货源撞图即在 C⑦ 挡掉）
+            main_sha_db.register([url2sha.get(u) for u in pick], oid, sha_db)
+            print("  ✓ C 段: 整册干净 %d 张 %s%s → mains.txt 已生成（5 张）"
+                  % (len(keep), dist, "（屏蔽同图 %d）" % blocked if blocked else ""))
             report["ok"].append(dict(offer_id=oid, stage="C", info=info, mains_file=mp,
                                      clean_total=len(keep)))
 
@@ -709,6 +742,7 @@ def main():
         print("!" * 60)
 
     save_json(USED_DB, used)
+    main_sha_db.save(sha_db)
     elapsed = time.time() - report["started"]
     report["elapsed_s"] = round(elapsed, 1)
     outp = "erp_data/_run/precheck/%s.json" % report["batch"]

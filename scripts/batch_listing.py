@@ -164,7 +164,18 @@ def build_title(kind, category_id, oids_titles, orig_title=""):
             break
     title = " ".join(dict.fromkeys(words + feature)).title()
     title += " Tahan Lasak"
-    return title[:80]
+    title = title[:80]
+    # 产题自检（2026-12-03）：模板词根/款型译文若混入 B2B/地理/促销词，当场暴露
+    # 而不是带病进 ttl_edit（那里还有终检，但报错点在产题处更好定位）。
+    try:
+        import title_rules as _TR
+        _b = _TR.scan_pub(title)
+        if _b:
+            print("[title] ⚠ 产题含禁用词 %s（检查 category_templates keywords_ms / ms_terms）"
+                  % [w for w, _ in _b], file=sys.stderr)
+    except ImportError:
+        pass
+    return title
 
 
 def cmd_main():

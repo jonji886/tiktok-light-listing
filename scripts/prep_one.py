@@ -55,7 +55,7 @@ DICT = {
     "黄色四层30蛋": "Kuning 4 Tingkat 30 Biji", "透明四层30蛋": "Lutsinar 4 Tingkat 30 Biji",
     "盒装": "Berboks", "ONE SIZE": "ONE SIZE",
     "1.5-2P": "1.5-2P",
-    "颜色随机": "Warna Rawak",
+    # "颜色随机" 已在上方"通用色"段映射（ruff F601：重复键同值，删冗余）
     "A款上开门波轮款约55*58*85cm": "Model A Atas 55x58x85cm",
     "B款前开门滚筒款约58*62*85cm": "Model B Depan 58x62x85cm",
     # 搬家袋

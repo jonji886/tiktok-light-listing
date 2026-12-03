@@ -1,0 +1,113 @@
+# 发布标题禁用词表（B2B/地理/促销词）——2026-12-03 建表
+# 口径：本表管的是「发布到 TikTok 的标题」（当地语言/英文），不是 1688 货源标题。
+# 货源标题带这些词是正常的（1688 是 B2B 平台），但它们不得经任何路径
+# （ERP 自动翻译 / 模板词表污染 / 人工现写）漏进已发布标题。
+#
+# 实测依据（VERIFIED 2026-12-03，sg_all_20261203.json 全量扫描）：
+#   TH 1053558446709 已发布标题含 "ขายร้อน"(热销) + "ข้ามพรมแดน"(跨境)——
+#   货源中文「跨境…热销」被 ERP 自动翻译原样带出；TH 856997023844 含 "ข้ามพรมแดน"。
+#   用户截图（2026-12-03）：发布记录页货源标题含「义乌」「批发」「工厂」。
+# 平台依据：TikTok 商品发布规范禁止「营销内容、促销或与产品特性无关的描述」进标题
+#   （THIRD_PARTY：keyouyun 转载官方发布最佳实践 + tktoc/chwang 多源一致）。
+#
+# 一行一个词。默认=发布侧拦截（pub）。前缀 zh: 的仅用于货源侧标注（不拦截发布）。
+# ASCII 词按「标题去非字母数字后小写子串」匹配（抓 hot-sale/hotsale 变体）；
+# 非 ASCII（泰文/中文/带变音符）按原文小写子串匹配。
+# 纪律：加词前先在全部在售标题上跑一遍 scan_pub 确认无误伤（同 banned_platform_words 教训）。
+
+# ── 地理/产业带词（义乌=货源集散地，与消费者无关）──
+yiwu
+yiwushi
+guangzhou
+shenzhen
+dongguan
+quanzhou
+jinhua
+zhongshan
+foshan
+义乌
+广州
+深圳
+东莞
+泉州
+金华
+
+# ── B2B/供货侧词（一件代发链路对买家无意义，且属「与产品无关描述」）──
+wholesale
+factory
+dropship
+dropshipping
+oem
+odm
+moq
+supplier
+manufacturer
+crossborder
+cross-border
+1688
+taobao
+pinduoduo
+aliexpress
+批发
+工厂
+厂家
+源头
+直供
+一件代发
+代发
+货源
+拿货
+档口
+供应链
+外贸
+内销
+跨境
+淘宝
+拼多多
+亚马逊
+速卖通
+borong
+pemborong
+kilang
+pengeluar
+khilang
+工厂直供
+# 泰文：ขายร้อน=热销 ข้ามพรมแดน=跨境 ขายส่ง=批发 โรงงาน=工厂 ส่งออก=出口
+ขายร้อน
+ข้ามพรมแดน
+ขายส่ง
+โรงงาน
+ส่งออก
+# 越南文：bán buôn=批发 nhà máy=工厂 xuất khẩu=出口 bán chạy=热销
+bán buôn
+nhà máy
+xuất khẩu
+bán chạy
+
+# ── 促销/绝对化词（官方明令禁止：best/No.1/100%/爆款类）──
+hot sale
+hotsale
+best seller
+bestseller
+number one
+100% original
+free gift
+click here
+爆款
+热销
+畅销
+促销
+特价
+清仓
+秒杀
+# ⚠ murah 不列入禁词（2026-12-03 冲突裁决）：它是 MY 官方 VERIFIED 热搜词根
+#   （"plasticsampah murah 2.6k+"，config/keywords/my.txt），消费者真用它搜索；
+#   平台「禁促销词」针对的是 hot sale/discount/free gift 类，不含消费者搜索习惯词。
+#   列入会与 listing_quality_gate 的「≥3 热搜词根」要求互相矛盾（永远无法同时满足）。
+laris
+sale besar
+
+# ── 仅货源侧标注（zh: 前缀，发布标题本就不允许汉字，由 CJK 闸硬拦；这里供选品/组池证据列用）──
+zh:深度验厂
+zh:超级工厂
+zh:实力商家

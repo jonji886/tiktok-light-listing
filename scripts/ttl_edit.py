@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 from erp_client import _post  # noqa: E402
 import pricing_calc as pc     # noqa: E402
 import category_template as ct  # noqa: E402
+import title_rules            # noqa: E402  发布标题禁用词唯一出处（2026-12-03）
 
 DETAIL = "/item/crossBorder/platformCollect/getDetail"
 EDIT = "/item/crossBorder/edit"
@@ -99,6 +100,8 @@ def build_title_only(d, args):
             w = w.strip().lower()
             if w and not w.startswith("#") and w in low:
                 problems.append("标题含竞品平台词 %r（提报会被整单拦）" % w)
+    for w, _ in title_rules.scan_pub(title):
+        problems.append("TITLE_B2B: 标题含 B2B/地理/促销词 %r" % w)
     if problems:
         return None, None, problems
     m = copy.deepcopy(v2)
@@ -306,6 +309,11 @@ def build_body(d, args):
         if re.search(r"[\u4e00-\u9fff]", args.title):
             problems.append("TITLE_CJK: --title 含汉字，拒绝（标题必须是当地语/英文）")
             return None, None, problems
+        _b2b = title_rules.scan_pub(args.title)
+        if _b2b:
+            problems.append("TITLE_B2B: --title 含 B2B/地理/促销词 %s（词表 config/title_banned_words.txt）"
+                            % ",".join(w for w, _ in _b2b[:6]))
+            return None, None, problems
         m["title"] = args.title
 
     # ── 申报重量/尺寸（模板档兜底，新品与模板出入>30% 应回改模板） ──
@@ -364,6 +372,16 @@ def build_body(d, args):
 
     ri = d["reqInfo"]; ttm = ri["tikTokItemModel"]
     eff_title = getattr(args, "title", "") or d.get("title")
+    # B2B 词终检（2026-12-03）：不传 --title 时走 ERP 自动翻译标题——TH 实测
+    # 「跨境/热销」被译进在售标题（ขายร้อน/ข้ามพรมแดน，sg_all_20261203.json）。
+    # 这里拦住并给处方：用 --title 显式给干净标题，禁止带病提交。
+    if eff_title:
+        _tb = title_rules.scan_pub(eff_title)
+        if _tb:
+            problems.append("TITLE_B2B: 生效标题含 B2B/地理/促销词 %s——"
+                            "用 --title 显式传干净标题（自动翻译路径不可信）"
+                            % ",".join(w for w, _ in _tb[:6]))
+            return None, m, problems
     # 汉字终检（2026-11-24 固化）：把 prepublish_guard 的 [12052250] 拦截前移到提交前。
     # 扫整个将要上传的 payload：SKU 码/规格名值、属性名、标题、描述、attribute。
     blob = json.dumps({"skus": m["skus"], "attrs": m.get("product_attributes"),

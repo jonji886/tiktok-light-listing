@@ -108,19 +108,14 @@ def _metrics_index(cfg):
 
 
 def _test_count():
-    """测试数：优先读 tests/run.py 落的缓存（实跑数），否则按 AST 静态数。
+    """测试数：以 AST 静态数为准（跨环境确定）。
 
-    两条路径互为交叉验证：静态数 456 == 实跑 456（2026-11-30 核对）。
-    若哪天动态生成用例导致两者不等，CI 会红——这是想要的信号，不是 bug。
+    2026-12-03 CI 红根因：旧实现优先读 run.py 的实跑缓存，但缓存不入库——
+    本地写入文档的是实跑数 523，干净检出回退 AST 数 519，check 必炸
+    （「本地绿≠仓库绿」泄漏的另一实例）。改为：AST 恒为规范值，缓存只做
+    交叉验证——静态数与实跑数不等时打印警告（动态生成用例的信号），
+    不再让缓存值进文档。
     """
-    p = os.path.join(MT.ROOT, "erp_data", "_run", "test_count.json")
-    if os.path.exists(p):
-        try:
-            n = json.load(open(p, encoding="utf-8")).get("tests")
-            if n:
-                return n
-        except ValueError:
-            pass
     total = 0
     for f in glob.glob(os.path.join(MT.ROOT, "tests", "test_*.py")):
         try:
@@ -133,6 +128,15 @@ def _test_count():
                     if (isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
                             and b.name.startswith("test_")):
                         total += 1
+    p = os.path.join(MT.ROOT, "erp_data", "_run", "test_count.json")
+    if os.path.exists(p):
+        try:
+            n = json.load(open(p, encoding="utf-8")).get("tests")
+        except ValueError:
+            n = None
+        if n and total and n != total:
+            print("⚠ n/tests 交叉验证：AST 静态 %d != 实跑缓存 %d（动态用例/参数化？检查 run.py）"
+                  % (total, n))
     return total or None
 
 
