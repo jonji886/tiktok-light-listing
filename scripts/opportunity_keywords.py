@@ -140,6 +140,20 @@ def split_roots(word, modifiers):
 def cmd_init_template(site):
     p = paths(site)["template"]
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    # 2026-12-03 防覆盖守卫：本命令曾把一份已抄录的 40 行 CSV（含 volume/rank 溯源）
+    # 直接冲成空模板，溯源元数据丢失。非空 CSV 必须先备份再写，禁止静默覆盖。
+    if os.path.exists(p) and os.path.getsize(p) > 64:  # 64B ≈ 仅表头
+        import time as _t
+        bk = p + ".bak." + _t.strftime("%Y%m%d_%H%M%S")
+        import shutil as _sh
+        _sh.copy2(p, bk)
+        print("[init-template] ⚠ 已存在非空 CSV，先备份 → %s" % bk)
+        print("[init-template] 若只是想扩充词库，不要重建模板：直接在原 CSV 追加行后跑 "
+              "--csv <path> --apply（pool 两表才是闸门读取源，CSV 是抄录快照）。")
+        resp = os.environ.get("INIT_TEMPLATE_FORCE", "")
+        if resp not in ("1", "yes", "force"):
+            print("[init-template] 已中止（不覆盖）。确认要清空重建：INIT_TEMPLATE_FORCE=1 重跑。")
+            return 1
     with open(p, "w", encoding="utf-8-sig", newline="") as f:
         f.write("word,volume,rank,copied_at,note\n")
     print("模板已写出：%s" % p)

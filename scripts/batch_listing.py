@@ -13,8 +13,12 @@
   - 预算闸：累计候选 ≤ budget_mult×target（默认5倍）。超了停下报告——
     本批实际 10.6×，且第一波"3 过闸"实为隔夜残留，有预算闸当场识破
   - 发布默认关：--publish 才打；写操作要显式意图（与闸门纪律一致）
-  - card 闸已知结构性缺口 ATTRS_LT5（类目属性接口未破解，历史 47/47 BLOCK 但均发布
-    成功）：默认 attrs-warn 不阻断；--card-mode strict 恢复全阻断
+  - card 闸 ATTRS_LT5：2026-12-03 属性通道已实证打通（site_attrs.py，单品写 5/5
+    VERIFIED），「接口未破解」前提作废 → 2026-12-04 起默认 strict 全阻断；
+    --card-mode attrs-warn 仅作显式逃生门（旧口径，不建议）
+  - Phase 0 战略闸（2026-12-04 P0-1）：strategy_gate §8.4 触发满足且未重估 → 禁开新波
+  - Phase 0.5 DoD 硬阻断（2026-12-04 P0-2）：存量三件套逾期(≥24h)或入池体检逾期
+    未处理完，不得开下一批（186/187 缺位仍铺新品的教训）；--force-new-batch 显式豁免
 
 用法：
   set -a; source .env; set +a
@@ -193,7 +197,12 @@ def cmd_main():
                     help="driver 内 edit/图片闸门 的品间并发数（默认3；ERP 进程级"
                          "节流 1QPS/进程，3 进程=3QPS，本批 92 次串行调用未触 707，"
                          ">4 有 707 限流风险）")
-    ap.add_argument("--card-mode", choices=["strict", "attrs-warn", "off"], default="attrs-warn")
+    ap.add_argument("--card-mode", choices=["strict", "attrs-warn", "off"], default="strict",
+                    help="2026-12-04 起默认 strict：属性通道已打通（site_attrs.py），"
+                         "ATTRS_LT5 不再放行；attrs-warn 仅作显式逃生门")
+    ap.add_argument("--force-new-batch", dest="force_new_batch", action="store_true",
+                    help="显式豁免 DoD 硬阻断（存量三件套/体检逾期未清仍开新批）。"
+                         "须用户明确指示才可用，豁免会打印警示并留痕 run_dir")
     ap.add_argument("--publish", action="store_true", help="过闸后真发布（默认止步闸门）")
     ap.add_argument("--auto-publish", dest="auto_publish", action="store_true",
                     help="闸门全过且 ok_edit>=target 时自动发布，并在同一次运行内完成"
@@ -210,6 +219,49 @@ def cmd_main():
     run_dir = "erp_data/_run/%s" % a.run_tag
     os.makedirs(run_dir, exist_ok=True)
     print("[driver] run=%s target=%d site=%s publish=%s" % (a.run_tag, a.target, a.site, a.publish))
+
+    # ── Phase 0: 战略闸（2026-12-04 P0-1）──
+    # §8.4 三触发任一满足且未完成重估（affiliate_enabled + 决策留痕）→ 禁开新波。
+    # 治「触发早已满足却继续铺新品」：止损纪律必须有机器执行点。
+    rc_sg, out_sg = run(["scripts/strategy_gate.py", "--site", a.site], quiet=True)
+    for l in out_sg.strip().splitlines()[-8:]:
+        print("  " + l)
+    if rc_sg != 0:
+        print("[driver] ✗ 战略闸阻断（rc=%d）：先完成 §8.4 重估（开联盟+聚焦主推款+补存量），"
+              "用户明确决策后 strategy_gate.py --record-decision 留痕再跑" % rc_sg)
+        return 2
+
+    # ── Phase 0.5: DoD 硬阻断（2026-12-04 P0-2）──
+    # 「未处理完不得开下一批」从文档纪律升级为机器闸：存量三件套逾期(≥24h)或
+    # 入池体检逾期(≥48h)未清 → 拒开新批。186/187 款三件套缺位仍在 12-03 铺 20 款
+    # 的教训：只警示不改退出码 = 没有闸。--force-new-batch 是唯一豁免（显式意图）。
+    rc_td, out_td = run(["scripts/backflow.py", "traffic-due", "--json"], quiet=True)
+    n_traffic_due = 0
+    try:
+        n_traffic_due = len(json.loads(out_td[out_td.index("{"):]).get("pending", []))
+    except (ValueError, json.JSONDecodeError):
+        pass
+    rc_da, out_da = run(["scripts/backflow.py", "dod", "--json"], quiet=True)
+    n_index_overdue = 0
+    try:
+        n_index_overdue = json.loads(out_da[out_da.index("{"):]).get(
+            "summary", {}).get("index_overdue", 0)
+    except (ValueError, json.JSONDecodeError):
+        pass
+    if n_traffic_due or n_index_overdue:
+        if a.force_new_batch:
+            print("[driver] ⚠⚠ --force-new-batch 豁免 DoD 硬阻断：三件套逾期 %d 款｜"
+                  "体检逾期 %d 款仍未处理。豁免留痕 %s/force_new_batch.txt"
+                  % (n_traffic_due, n_index_overdue, run_dir))
+            with open("%s/force_new_batch.txt" % run_dir, "w", encoding="utf-8") as f:
+                f.write("%s force-new-batch: traffic_due=%d index_overdue=%d\n"
+                        % (time.strftime("%Y-%m-%d %H:%M:%S"), n_traffic_due, n_index_overdue))
+        else:
+            print("[driver] ✗ DoD 硬阻断：存量三件套逾期 %d 款｜入池体检逾期 %d 款。"
+                  % (n_traffic_due, n_index_overdue))
+            print("  先补存量再铺新品：python3 scripts/traffic_checklist.py 生成后台操作清单 →")
+            print("  做完用 backflow.py traffic / index 回填留痕；确需豁免用 --force-new-batch（须用户明确指示）")
+            return 2
 
     # ── Phase 1: 选品漏斗（预算闸）──
     passed = {}   # oid -> report ok entry
@@ -500,7 +552,8 @@ def cmd_main():
                     bad = True
                     print("[card] ✗ 阻断（strict 或 标题/主图类硬伤）:\n  " + "\n  ".join(hard[:6]))
                 else:
-                    print("[card] ⚠ 仅 ATTRS_LT5（已知能力缺口，attrs-warn 模式放行）")
+                    print("[card] ⚠ 仅 ATTRS_LT5，attrs-warn 显式逃生门放行（2026-12-04 起默认 strict；"
+                          "属性通道已打通 site_attrs.py，放行=明知缺属性仍发布，须用户明确指示）")
         if bad:
             print("[driver] ✗ 闸门未过，不发布。详见 %s" % run_dir)
             return 2

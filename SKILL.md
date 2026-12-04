@@ -5,6 +5,25 @@ description: "TikTok Shop 跨境店铺货（快递助手ERP跨境版，一件代
 
 # TikTok Shop 跨境铺货（选品 → 1688采集 → 认领 → 编辑图片/翻译/定价 → 发布）
 
+## 运行环境兼容说明（Qoder 编辑器 vs WorkBuddy）
+
+本 skill 原在 WorkBuddy 维护。`scripts/host_env.py` 判宿主仅用于 banner/诊断；找货默认通道
+**两宿主都回 `linkfox`**（Qoder 已注册 LinkFox 连接器，`proxy_call` 实测可用，2026-12-04 更正）。要点、
+连接器注册步骤与实测证据全在 `references/qoder-compat.md`：
+
+- **找货默认通道 = `linkfox`（两宿主通用）**：`opportunity_to_sourcing.py` 不填 `--channel` 即走 LinkFox
+  `proxy_call`。仅当本机 linkfox 连接器未注册/掉线时，用 `--channel bailian`（或 `TIKTOK_SOURCING_CHANNEL=bailian`）
+  兜底，再退 `aibuy`。探测：`python3 scripts/host_env.py`。
+- **LinkFox MCP 在 Qoder 可用**：LinkFox 官方本就是 streamable-http MCP（`https://mcp-tool-gateway.linkfox.com/mcp/any-tool`，
+  鉴权头 `Authorization: <key>` 裸串、无 `Bearer`），已注册为 Qoder user 级连接器（managed serverId `14e02a9c…`，`status: ready`）。
+  `proxy_call(dld/productSearch | alibaba1688/imageSearch | alibaba1688/sku)` 端到端实测通；`linkfox_oauth.py` 的
+  MCP sku 落盘在 Qoder 亦可用。⚠ `dld/productSearch` 无发货城市，城市仍走 `alibaba1688/imageSearch`。
+- **凭证**：Qoder 靠 `.env`（含 `LINKFOXAGENT_API_KEY`）+ `scripts/erp_token.txt`（非 WorkBuddy 注入），
+  `erp_client.py`/`batch_listing.py` 自动 `_auto_load_env`；ERP 全链路在 Qoder 实测通（health_check PASS 23）。
+- **浏览器**：Qoder 无 `mcp__browser__*`，改走 `browser-use` skill / `node-repl`(Playwright，**有 execute_js + 截图**)；
+  正文里"无 execute_js / 只能走 LevelDB / 禁 CDP"是 WorkBuddy 专属结论，在 Qoder 已失效，动手前按
+  `references/qoder-compat.md` 第 4 节重验，勿照搬旧"已排除路线"。
+
 ## Overview
 
 在快递助手ERP跨境版内，把1688货源铺到 TikTok Shop 东南亚店（店铺 TH/VN/MY 均已开，**2026-11-19 用户决定：主攻 MY（马来西亚），TH/VN 暂缓**——TH/VN 存量在售链接只做维护与数据回流，不再投入新品；strategy 第七章的"破零期主攻 VN"结论已被此决定覆盖）。店铺主营类目为**家居用品**。
@@ -28,9 +47,12 @@ MY 站已知点状态（2026-11-19 首品闭环后更新）：
 由此产生的三条硬结论，写在 `references/selection-strategy.md` 第一至三章，执行前必读：
 - 官方时效为 **48h 打包 + 3 个自然日到仓扫描**（不是 96 小时）→ **判据是「发货地到货代仓的快递天数」，不是「同省」**：≤1 天绿档、2 天卡死、≥3 天必超（见 Step 0.0）
 - 国内段成本是 **单件快递 5 元 + 货代 2 元**（不是批量均摊 1 元），采购价上限由价格带反推，用 `scripts/pricing_calc.py` 校验
-- **暂不开达人佣金**（2026-11-11 决定），只走货架场；`creator` 档在配置里 `enabled: false` 备查。
-  代价（放弃 SKPP 资格）与三个重估触发条件已显式记录在 strategy §8.4 与 `selection.yaml → channel_tradeoff`，
-  别再当成"没有成本的选择"。
+- **联盟已开（2026-12-04 P0-1 重估落地，覆盖 2026-11-11「暂不开达人佣金」决定）**：§8.4 触发C满足
+  （187 款在售 ≥150 且 0 首单），用户确认执行 → `creator` 档 `enabled: true`（佣金 20%、净利目标 15%），
+  `scheme_default: creator`。决策留痕 `erp_data/strategy_decisions.jsonl`，机器闸 `scripts/strategy_gate.py`
+  （batch_listing Phase 0，触发满足且未重估 → 禁开新波）。**冻结广撒网铺货，聚焦 3-5 主推款（防尘罩方向优先）**。
+  后台前置：AHR≥100、店铺评分≥3、免佣档期核实（P0-4）；⚠ 存量 shelf 价品（markup 1.295 无佣金预算）
+  加入联盟计划前必须先按 creator 档改价或排除，否则佣金吃穿净利。
 
 **本版已达成（2026-11-12 首单闭环，可作为标准剧本）**：真空压缩袋经全接口链路铺到 **TH 店**，
 TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 认领 → `set_price` 公式改价 → `fix_sku` 修规格名/库存
@@ -225,9 +247,13 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
 
 **已固化编排工具（脚本细节见 References）**
 - 批量预检 `precheck.py`（`--target/--wave/--c-jobs`）；单品状态机 `publish_one.py`；批量发布/回查 `batch_run.py` / `verify_batch.py`；选品期左移预检 `prefilter.py`；前置校验 `assemble_guard.py`；六步合一 `auto_assemble.py`；SKU 短值词表 `sku_dict.py`；标题模板 `title_pool.py`；IP 形象词预警 `ip_risk.py`；阶段耗时账本 `timing.py` / `timing_report.py`。
-- **一条命令铺货 `batch_listing.py`（2026-11-26 P0 固化）**：waves(precheck×预算闸) → edit(模板+`config/i18n/ms_terms.csv` 词表+款型挑选+汉字货号码表+`--backfill-dim-images`) → 图片闸门(scan→image_review→apply→verify) → 三闸 → [--publish 才发布+四路验证+backflow]。默认止步闸门；`--card-mode attrs-warn`（默认）= 仅 ATTRS_LT5 放行、标题/主图硬伤仍阻断。**下次铺货默认走它，不要再人肉串波次。** 配套硬化（同日）：
+- **一条命令铺货 `batch_listing.py`（2026-11-26 P0 固化）**：waves(precheck×预算闸) → edit(模板+`config/i18n/ms_terms.csv` 词表+款型挑选+汉字货号码表+`--backfill-dim-images`) → 图片闸门(scan→image_review→apply→verify) → 三闸 → [--publish 才发布+四路验证+backflow]。默认止步闸门；`--card-mode strict`（2026-12-04 起默认）= ATTRS_LT5 也阻断；`attrs-warn` 仅作显式逃生门。**下次铺货默认走它，不要再人肉串波次。** 配套硬化（同日）：
 
-> **ATTRS_LT5 口径（2026-11-26 用户拍板）**：维持现状——不破解类目属性写入接口，driver 默认 `attrs-warn` 放行该项（证据：历史 47/47 BLOCK 但全部发布成功，属阈值与能力脱节而非本批数据缺陷）；TITLE_KEYWORD_LOW / 主图类硬伤仍阻断。若日后官方类目属性接口打通，再切 `strict`。
+> **ATTRS_LT5 口径（2026-12-04 P0-3 改码，覆盖 2026-11-26「不破解接口、attrs-warn 放行」拍板）**：
+> 前提已变——2026-12-03 属性通道实证打通（`site_attrs.py`：updatePlatformItem 写 productAttributes，
+> 单品 5/5 生效 VERIFIED；card_quality 215 款全 BLOCK、158 款属性<5 是零曝光的直接原因之一）。
+> driver 默认 `--card-mode strict`：属性不足不得发布；存量在售品用 `site_attrs.py plan→apply→verify` 批量补写
+> （写后等 ≥3 分钟再回读，ERP 详情缓存会假阴性）。`attrs-warn` 仅作显式逃生门，须用户明确指示才可用。
   - `erp_client.require_shop()` + `health_check` 店铺配置自检：`*_SELLER_ID` 缺失/占位符 → claim/publish 启动即死（2026-11-26 事故：.env 空占位符让 20 品 claim 各白烧 90s 回查，一波 -35min）
   - `publish_one.stage_claim` 错误分类：`code=500/For input string` 业务拒绝**跳过回查轮询**立即失败；只有网络/超时才回查
   - `precheck.py` A 段增强：pool 带 `ship_city/qty_begin/price_low` 列时认领前就砍（A③发货地白名单外 / A④MOQ>1 / A⑤SKU最低价<¥2）；dld/图搜回包有这些字段就回填 pool CSV
@@ -307,6 +333,7 @@ TikTok 后台确认为「在售」，฿129–199，3 SKU。链路 = 采集 → 
 | ttl_edit 试错 | 失败时自动打印：草稿实际 seller_sku 清单 / 未覆盖的汉字维度名 / 描述 CJK 命中词 | 用参数穷举搜索 |
 
 **机会中心接口重放路线已排除（2026-11-25 四重证据，别再尝试）**：①Keychain/Cookie 提取被 WorkBuddy 沙箱 SIGTERM；②browser-use skill 硬约束禁 CDP/命令行浏览器；③匿名 curl 页面壳 302；④TikTok 后台带签名头。且弹窗正文（参考价/类目）不进 DOM 可访问树——**弹窗内容仍必须"开弹窗→截图→多模态读"，抄卡是全链路唯一不可压缩的人工环节**。
+> ⚠ ①②是 **WorkBuddy 专属**结论，Qoder 下已失效（2026-12-04 实测）：Qoder Bash 可直接读 Chrome LevelDB（`erp_token_grab.py` 不被 SIGTERM，缺 token 只因当前无 ERP 登录态）；Qoder 有 browser-use skill / node-repl(Playwright) 且**具备 execute_js + 截图**。故在 Qoder，登录态可由 execute_js 直读 sessionStorage 或 LevelDB 捞取，弹窗正文理论上也能经 JS 取（若确不进 DOM 才退回截图抄录）。③④（302 / 签名头）与平台无关，仍成立。
 
 **由此推出的选品策略闸门（P3，优先级高于抄卡）**：机会卡片是**方向池不是货源池**（三批实测单卡命中≈1/6；2026-11-24 抄满 17 张卡仅产出 1 个过闸品；**2026-11-25 又抄 17 张卡，同样只出 1 个**，而同日 7 个围裙全部来自词池）。**机会卡自 2026-11-25 起降级为「需求信号池」，8–12 周回看一次即可，不再作为选品入口。** 执行顺序：
 1. 先跑 `FastMoss 词池 + 已验证高通过率品类` 出候选。**选词比选品更决定通过率**——同一品类换关键词，
@@ -348,6 +375,7 @@ python3 scripts/erp_token_grab.py --save --check    # 从 Chrome Session Storage
 - 原理：ERP 把 JWT 放在 `sessionStorage.qnquerystring`，Chrome 持久化到 LevelDB，
   值用 **UTF-16LE + snappy 压缩**，直接 grep 必失败（脚本已处理）
 - **WorkBuddy 浏览器通道没有 execute_js**，读不到 sessionStorage，只能走本地 LevelDB 这条路
+  - ⚠ Qoder 不适用：Qoder 的 browser-use skill / node-repl(Playwright) **有 execute_js**，可直接读 sessionStorage 拿 token；本地 LevelDB 捞取（`erp_token_grab.py`）在 Qoder Bash 同样可跑通（不被沙箱杀），两条路都可用，任选其一。
 - 官方后台 `seller.tiktokshopglobalselling.com` 登录态同样由用户接管
 
 #### 0.2 取需求信号（L2 单品批量筛 + L1 官方复核）
@@ -478,6 +506,8 @@ python3 scripts/opportunity_to_sourcing.py --channel aibuy
 
 #### 0.3 1688 找货（按站点成本边界筛，不是无脑搜）
 - **主通道（2026-11-20 起）= LinkFox MCP**：`dld/productSearch`（中文品类词，可加 `proxyRights:"4360897"` 一件代发包邮 / `sendTime:"24,48"` 时效筛选）与 `alibaba1688/imageSearch`（卡片/竞品主图 URL，`filters:["isOnePsale","shipIn48Hours"]`）拿 offerId——凭证 WorkBuddy 注入，无 mtop token 过期问题；imageSearch 带 `sendGoodsAddressText`（发货地）与 `consignPrice`（代发价），词搜带 `company`+`deliveryTime`。**数据为第三方快照（THIRD_PARTY_ONLY），积分计费**。
+  ✅ **Qoder 也可用**：已注册 LinkFox streamable-http 连接器（详见 `references/qoder-compat.md` 第 2 节），
+  `proxy_call` 端到端实测通；仅当连接器未注册/掉线时才 `--channel bailian` 兜底。
 - **官方通道（2026-11-20 新增）= 百炼「1688智能选品」MCP**（`--channel bailian`，脚本直连、¥0.058/次、官方数据）：
   唯一带 `晚发必赔/24h揽收率/30天成交单数` 平台级履约标签的通道，select_gate 的 `machine_or_chat` 档直接吃它；
   但**无发货城市/无多图/无重量** → 城市证据仍走 LinkFox imageSearch 或详情页。
@@ -1204,7 +1234,12 @@ python3 scripts/backflow.py traffic --ttl-id <id> \
 新口径：**批次完成 = 四路验证在售 + T+0 三件套留痕 + T+2 入池体检已做（或未到期）**。
 - `backflow.py dod [--ttl-ids a,b,c] [--json]`：退出码 0=达标 / 1=有缺口 / 2=无数据。
 - driver Phase 5.5 发布后自动对本批在售品跑 dod，落 `run_dir/dod_checklist.json` 并打印缺口；
-  **只警示不改发布退出码**（发布成败与流量动作是两类事实）。
+  发布退出码仍只反映发布成败（两类事实分开）。
+- **DoD 硬阻断（2026-12-04 P0-2 改码）**：driver Phase 0.5 开批前检查存量——
+  `traffic-due` 逾期（上架满 24h 三件套未齐）或 dod 体检逾期（满 48h 未检）任一 >0 → **拒开新批（rc=2）**。
+  「未处理完不得开下一批」从文档纪律升级为机器闸（186/187 款缺位仍在 12-03 铺 20 款的教训）。
+  唯一豁免 `--force-new-batch`（须用户明确指示，豁免打印警示并留痕 `run_dir/force_new_batch.txt`）。
+  补存量入口：`python3 scripts/traffic_checklist.py` 生成后台操作清单 → 做完 `backflow.py traffic / index` 回填。
 - 编排纪律：批次收尾必须处理 dod_checklist 缺口（24h 内三件套、48h 后体检），
   未处理完不得开下一批新品——零单期「先提报现有品拿量 → 再铺新品」的代码化落点。
 - 回归：`tests/test_batch_dod.py` 9 项（含「只勾 true 不记日期不放行」「缺 publish_date 不冒充排期」）。
@@ -1265,6 +1300,10 @@ python3 scripts/backflow.py traffic --ttl-id <id> \
   **§2.5 效能指标**是唯一对外口径：L0 交付 / L1 效率 / L2 质量 / L3 成本，全部由 `scripts/metrics.py` 生成，
   含「必须一起说的三件事」（4.00× 是内部 A/B、agent 空转 54–61%、返工率分母偏保守）。数字与本表冲突时以本节为准。
 - `references/replay-log.md`：**各批复盘与真实 case 完整原文**——第二批 10 品、第三批后台回执、第四批站点商品模块、Case A/B/C、MY 首品 / batch12 / batch13、流程优化与耗时账本。主文件只留「改变动作」的结论，追溯结论来源读这里。
+- `references/qoder-compat.md`：**Qoder vs WorkBuddy 运行环境兼容细则**——宿主判定（`scripts/host_env.py`，仅
+  banner 用）、**LinkFox 官方 streamable-http MCP 在 Qoder 的连接器注册步骤 + 鉴权头 + 端到端实测证据**（找货
+  默认通道两宿主均 `linkfox`，bailian/aibuy 为兜底）、凭证来源、浏览器能力差异（execute_js/CDP/LevelDB 实测）
+  与旧"已排除路线"在 Qoder 的重验。在 Qoder 环境动手前读。
 - `references/erp-pitfalls.md`：**接口逆向与踩坑实录（出问题先查这个）**——完整成功时序、前端 chunk 逆向方法、
   `edit` 正误 body 对照、`batchOps` 四类 opsType、发布错误码表、1688 采集/授权坑、token 抓取原理、浏览器通道边界、发布前自检清单；
   **第十章 = 2026-11-12 第二批 10 品复盘；第十三章 = 2026-11-13 VN20 路线、图片回读、单件 SKU 与写操作纪律**。

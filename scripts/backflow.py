@@ -433,6 +433,15 @@ def judge_index(found, exposure, cfg):
             return ("PARTIAL_INDEX",
                     "有曝光但核心词搜不到：标题词与热搜词不匹配 → 只改标题，不要换主图触发重收录")
         return ("NOT_POOLED", "未入池：立即换主图（尺寸/构图/去同质化）强制重收录，48h 后再验")
+    # 2026-12-03 新增：搜词未做但曝光有数（罗盘导出 VERIFIED）→ 单独判级，不冒充 NOT_POOLED。
+    # 曝光 < 阈值 = 平台没给量是实锤，但"未收录 vs 收录了搜不到"仍需搜词才能区分。
+    if e is not None:
+        if e < thr:
+            return ("EXPOSURE_BELOW_MIN",
+                    "7天曝光 %g < %g（罗盘口径 VERIFIED）：平台没给量 → 先补商品卡缺口"
+                    "（属性/词根/视频），搜词核验待做后细分收录状态" % (e, thr))
+        return ("EXPOSURE_OK_FOUND_UNKNOWN",
+                "曝光 %g ≥ %g 已达标，但搜词未做 → 补 --found yes|no 确认收录状态" % (e, thr))
     return ("UNKNOWN", "搜到/没搜到未记录，入池状态不可判 → 补 --found yes|no")
 
 

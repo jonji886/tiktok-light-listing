@@ -230,8 +230,9 @@ margin:
   good_net_margin: 0.18               # 18-25% = 8 分
   mid_net_margin: 0.12                # 12-18% = 6 分
   low_net_margin: 0.08                # 8-12% = 4 分
-  scheme_default: shelf               # 当前只走货架场（不开达人佣金，pricing.yaml 里 creator 档 enabled:false）
-  scheme_alt: creator                 # 备查档；启用前必须先把净利目标降到 0.15，否则该组合无解
+  scheme_default: creator             # 2026-12-04 P0-1：§8.4 触发C满足（187款0单），重估开联盟 → 默认达人场
+                                      # （pricing.yaml MY creator 档 enabled:true，净利目标 0.15、佣金 0.20）
+  scheme_alt: shelf                   # 货架场降为备查档；存量 shelf 价品加入联盟计划前必须先按 creator 档改价，否则佣金吃穿净利
   note: "旧配置 min_sell_cost_ratio 3.0/3.5 是基于'国内运费1元'的错误前提推导，已废弃"
 
 # ── 单量分层（决定履约模式，不是选品指标）──
@@ -296,18 +297,20 @@ card_quality:
   title_min_keyword_hits: 3    # 标题至少命中 3 个热搜词根（词表 config/keywords/<site>.txt）
   min_main_images: 5           # 官方建议主图不少于 5 张
   min_attributes: 5            # product_attributes 已填项下限（实测 34/34 款为 0，曝光为 0 的直接原因）
-  require_video: warn          # 2026-11-19 降档：破零期走货架场(creator档enabled:false)、无视频素材源
-                               # （需实拍/平台生成，铺货管道造不出视频）。required 会阻断全部上架，
-                               # 与「先上架拿曝光数据」矛盾 → 降 warn 只提醒。有视频源后再改回 required。
+  require_video: warn          # 2026-11-19 降档：无视频素材源（需实拍/平台生成，铺货管道造不出视频）。
+                               # required 会阻断全部上架 → 降 warn 只提醒。
+                               # 2026-12-04：联盟已开，主推款须手机实拍挂车视频（每品≥5条，GMV Max 冷启门槛），有素材源后改回 required。
   require_card_evidence: warn  # 主图角色（卖点/场景/尺寸/细节）证据缺失：warn=只提醒，required=阻断
 
 # ── 渠道取舍（2026-11-12 显式记录机会成本，理由见 strategy §8.4）──
-# 当前决定：不开达人佣金、只走货架场（pricing.yaml 的 creator 档 enabled:false）。
-# 代价是放弃 SKPP（销售加速器）资格 —— 「开通联盟」是它的硬性要求之一，
-# 达标奖励含广告金（月度上限 3000 美金）、流量加权、达人/活动优先权。
-# 非白名单店铺只能靠商机中心提报碰概率，因此提报动作本身就是争取 SKPP 的入口，不能停。
+# 2026-12-04 P0-1 重估落地：触发C满足（187款在售≥150且0首单；触发A MY首发15/20天、
+# 触发B t20全空待回流），用户确认执行 → 开联盟（creator 档），冻结广撒网铺货，
+# 聚焦 3-5 主推款。决策留痕 erp_data/strategy_decisions.jsonl，机器闸 scripts/strategy_gate.py。
+# 开联盟同时解锁 SKPP（销售加速器）硬性要求之一；提报动作仍是免费推流入口，不能停。
 channel_tradeoff:
-  affiliate_enabled: false             # 当前：不开联盟（改 true 前必须先调低净利目标到 0.15）
+  affiliate_enabled: true              # 2026-12-04 开联盟（净利目标已同步降 0.15，pricing.yaml MY creator 档）
+                                       # ⚠ 后台前置：AHR≥100、店铺评分≥3、近60天无假冒违规；公开计划佣金 15-25% 起步
+                                       # ⚠ 存量 shelf 价品（markup 1.295 无佣金预算）加入计划前必须先改价或排除
   skpp_requires_affiliate: true        # 官方 SKPP 硬性要求含「开通联盟」（第三方整理口径）
   opportunity_apply_every_days: 3      # 商品机会/商机中心提报频率，唯一免费推流入口
   # 满足任一即重估"是否开联盟"，三个条件本质都是「货架场被证伪」

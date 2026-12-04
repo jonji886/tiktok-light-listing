@@ -35,7 +35,8 @@
 - 本脚本只做「判读 + 读检索结果/发检索请求 + 汇总」，**不做同款判定**。
 - direction_only 行同样出候选，但输出里保留 verdict 列，后续闸门不得因"官方机会品"跳闸。
 - aibuy 网络调用全部经 scripts/aibuy_rank_client.py 子进程（复用其 mtop 握手与 ≥0.6s 限速）；
-  LinkFox 严禁脚本直连网关（硬约束：只能经 WorkBuddy MCP proxy_call，见 linkfox_sourcing.py 头注）。
+  LinkFox 严禁脚本直连网关（硬约束：只能经 LinkFox MCP `proxy_call`——WorkBuddy 内置连接器 / Qoder 已注册的
+  streamable-http 连接器均可，见 linkfox_sourcing.py 头注与 references/qoder-compat.md 第 2 节）。
 - --dry-run 只列计划不发网络。
 
 用法：
@@ -61,6 +62,7 @@ sys.path.insert(0, HERE)
 
 from opportunity_intake import load_yaml, judge, CONFIG as INTAKE_CONFIG  # noqa: E402
 from pricing_calc import load_config as load_pricing                      # noqa: E402
+from host_env import sourcing_channel_default, banner                     # noqa: E402
 
 ROOT = os.path.realpath(os.path.dirname(HERE))  # skill 目录常为 symlink，realpath 防 save_to 分裂（2026-11-24 实测分裂过一次）
 AIBUY = os.path.join(HERE, "aibuy_rank_client.py")
@@ -345,8 +347,11 @@ def main():
     ap.add_argument("--top", type=int, default=8, help="每张卡片保留的 offer 数（默认 8）")
     ap.add_argument("--site", default="", help="覆盖行内 source_site（一般不填）")
     ap.add_argument("--dry-run", action="store_true", help="只打印计划（判读+将发的检索），不发网络、不写盘")
-    ap.add_argument("--channel", choices=["bailian", "linkfox", "aibuy"], default="linkfox",
-                    help="检索通道：linkfox=MCP 落盘（默认，需 --linkfox read 前置取数，带发货城市）；"
+    ap.add_argument("--channel", choices=["bailian", "linkfox", "aibuy"], default=None,
+                    help="检索通道：不填则默认 linkfox（WorkBuddy 内置连接器 / Qoder 已注册 streamable-http "
+                         "连接器，两宿主都可用 proxy_call，见 scripts/host_env.py 与 references/qoder-compat.md；"
+                         "可用 TIKTOK_SOURCING_CHANNEL 强制，Qoder 连接器掉线时用 --channel bailian 兜底）。"
+                         "linkfox=MCP 落盘（需 --linkfox read 前置取数，带发货城市，两宿主均可用）；"
                          "bailian=百炼 1688 官方 MCP（脚本直连、¥0.058/次、带晚发必赔/揽收率官方履约标签，"
                          "无城市/多图）；aibuy=mtop 内部接口（免积分 fallback，token 会过期）")
     ap.add_argument("--linkfox", choices=["plan", "read"], default="plan",
@@ -355,6 +360,14 @@ def main():
                     help="linkfox 排序：source=保留检索原序（默认，LinkFox 返回已按月销倒序）；"
                          "sales=按 salesQuantity 降序重排（仅同通道内比较）")
     a = ap.parse_args()
+
+    # 未显式指定通道 → 默认 linkfox（两宿主连接器均可用 proxy_call；override 才改道）
+    if a.channel is None:
+        a.channel = sourcing_channel_default()
+        print(banner(), file=sys.stderr)
+        if a.channel == "linkfox":
+            print("[host] 走 LinkFox proxy_call：需 linkfox 连接器 status=ready 且 mcp__linkfox__proxy_call 可见；"
+                  "Qoder 连接器未注册/掉线时改 --channel bailian", file=sys.stderr)
 
     if not os.path.exists(a.csv):
         print("[err] 找不到 %s（先跑 opportunity_intake.py --init-template 并抄录）" % a.csv,

@@ -568,3 +568,31 @@ cryptography 预编译轮子 → 装 20+ 分钟不结束。正确解法：`aidge
 - **在售品改图通道（VERIFIED 第二次）**：`site_goods.py update-images --num-iid --seller <店铺>
   --urls <cbu01逗号分隔> --save` → 平台重转存 tos CDN；**ERP 缓存 2-3 分钟**，立即回读可能混旧值，
   必须延迟复查（本次首查 3/4 位同 hash 即缓存混合假象，复查仍同 → 实为源图内容重复）。
+
+## 第十八章 `searchTerms` 写不进平台侧（2026-12-04 单品探针，两种形态均否）
+
+**背景**：MY 在售 146 款平台侧 `tiktokDetailInfo.searchTerms` 全为 `[]`，草稿侧
+`productCreateRequestV2.search_terms` 在 **1470 份 ttl_detail 快照里也全为 `[]`**
+（字段存在、我们一次都没填）→ 搜索侧少一个平台明列的召回入口。
+
+**探针（num_iid=1738780713607791703，ACTIVATE，attrs=5）**：
+
+| # | body 形态 | 接口回执 | 写后回读（≥3 分钟，排除缓存） |
+|---|---|---|---|
+| 1 | `searchTerms: ["apron rumah", …]` | `success:true, itemSuccess:true` | `searchTerms: []` |
+| 2 | `searchTerms: [{"name":"apron rumah"}, …]` | `success:true, itemSuccess:true` | `searchTerms: []`（写后 3min20s） |
+
+**结论（VERIFIED 否定）**：`POST /item/item/updatePlatformItem` **不接受 `searchTerms`**——
+回执全绿但字段被静默丢弃。与 `productAttributes`（第十八章前的 12-03 实证：写 5 项 → 回读 5/5 生效）
+形成对照：**同一接口的字段级支持是不均匀的，不能由「属性写得进去」推断「别的字段也写得进去」。**
+
+**未被否定的假设（下次再验，别当已验证）**：草稿侧 `/item/crossBorder/edit` 写
+`productCreateRequestV2.search_terms` 后**发布**时是否被 TikTok 收录——这是唯一还没试的路径。
+已在售品不能靠它修（改草稿不同步平台，见「在售品改标题必须走平台侧接口」条）。
+
+**副作用核查（重要）**：两次探针写后 `productAttributes` 仍 5 项、`title` 未变、
+`productStatus` 仍 `ACTIVATE` → **整份 detailInfo 回写的模式是安全的，不会冲掉已补字段**。
+这条对后续任何 `updatePlatformItem` 扩展字段都是前置依据。
+
+**纪律**：`updatePlatformItem` 的 `success:true` 只代表请求被接受，**字段级生效必须延迟回读单独核**；
+新增字段一律先单品探针 + 回读，再谈批量（本次若直接铺 120 款 = 120 次假成功）。
